@@ -4,6 +4,16 @@ Each completed change set gets one numbered, dated section here before it lands 
 
 Versions 0.1.0 to 0.8.0 were numbered when this file was started, one for each change set that had landed; until then every file said 0.1.0.
 
+## 0.20.2 - 2026-11-01
+
+Typing keeps up in long documents in the page view.
+
+- Typing inside bold or italic text, a heading's title or a table cell, and pressing Enter in a paragraph, no longer redraw the whole document at each key; in a long thesis these keys could lag. What changed is drawn again as soon as typing pauses, as plain typing already was.
+- The spelling check reads the document in about a third of the time, so the pause after typing is shorter.
+- The ribbon and the rest of the window are no longer drawn again at every keystroke and cursor move, only when what they show changes.
+- With MiKTeX but no Perl, latexmk is no longer offered in Settings, where every compile with it failed: Settings says it needs Perl, and a project set to latexmk is told to install Perl and restart Emquad, or choose another compiler. When TeX Live is also installed, its latexmk, which needs no separate Perl, is used instead.
+- The check of the app window no longer fails at the page breaks when the first one falls just past what the editor has drawn on screen.
+
 ## 0.20.1 - 2026-10-30
 
 Emquad is published: the first version anyone can download from GitHub.

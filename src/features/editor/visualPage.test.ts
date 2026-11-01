@@ -10,7 +10,8 @@ import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PageChange } from "./trackChanges";
 import { fromOtherSide } from "./split";
-import { describeReference, keepChange, nextChange, onListNeeds, showChanges, undoChange, pageBackspace, pageDelete, pageEnter, pageFurniture, pageShiftTab, pageTab, pagesState, setLatexMarks, setPageBreaks, toggleReveal, visualMode, visualPage } from "./visual";
+import { EditableTable } from "./tableEditor";
+import { describeReference, drawingStale, keepChange, nextChange, onListNeeds, showChanges, undoChange, pageBackspace, pageDelete, pageEnter, pageFurniture, pageShiftTab, pageTab, pagesState, setLatexMarks, setPageBreaks, toggleReveal, visualMode, visualPage } from "./visual";
 
 /** The stretches of source that are not shown as they are written: hidden or drawn. */
 function notShown(view: EditorView): string[] {
@@ -753,5 +754,85 @@ describe("page view: typing at the edge of formatting", () => {
     view.dispatch({ changes: { from: at("} text", 1), insert: "()" }, selection: { anchor: at("} text", 2) }, userEvent: "input.type" });
     expect(text(view)).toContain(`${B}textbf{bold()} text`);
     expect(view.state.selection.main.head).toBe(text(view).indexOf("()") + 1);
+  });
+});
+
+describe("page view: keeping up with typing", () => {
+  const typeAt = (view: EditorView, from: number, insert: string) => view.dispatch({ changes: { from, insert }, selection: { anchor: from + insert.length }, userEvent: "input.type" });
+  const tableDoc = String.raw`\begin{document}
+Text.
+
+\begin{tabular}{ll}
+a & b \\
+c & d \\
+\end{tabular}
+\end{document}`;
+  const tableShown = (view: EditorView): string[] => {
+    const out: string[] = [];
+    for (const deco of view.state.facet(EditorView.decorations)) {
+      const set = typeof deco === "function" ? deco(view) : deco;
+      set.between(0, view.state.doc.length, (from, to, d) => {
+        if (d.spec.widget instanceof EditableTable) out.push(`${(d.spec.widget as EditableTable).source === view.state.doc.sliceString(from, to)}`);
+      });
+    }
+    return out;
+  };
+
+  it("moves the drawing along for plain words typed inside bold text, drawing it again later", () => {
+    const view = editor(DOC, at("bold", 2));
+    typeAt(view, at("bold", 2), "xy");
+    expect(drawingStale(view.state)).toBe(true);
+    expect(notShown(view)).toContain(String.raw`\textbf{`);
+    expect(view.state.doc.toString()).toContain(String.raw`\textbf{boxyld}`);
+  });
+
+  it("draws at once what typed inside bold text could change the meaning of", () => {
+    for (const insert of ["}", "\\", "$", "%", "{"]) {
+      const view = editor(DOC, at("bold", 2));
+      typeAt(view, at("bold", 2), insert);
+      expect(drawingStale(view.state), insert).toBe(false);
+    }
+    // Letters just after a command's name make it another command.
+    const doc = String.raw`\begin{document}
+Some \textbf{a \foo b} text.
+\end{document}
+`;
+    const name = doc.indexOf(String.raw`\foo`) + 4;
+    const view = editor(doc, name);
+    typeAt(view, name, "x");
+    expect(drawingStale(view.state)).toBe(false);
+  });
+
+  it("moves the drawing along for Enter in a paragraph", () => {
+    const view = editor(DOC, at("in it.", 6));
+    pageEnter(view);
+    expect(drawingStale(view.state)).toBe(true);
+    expect(notShown(view)).toContain("$x^2$");
+  });
+
+  it("draws Enter at once in a paragraph with a style of its own, so the new one has it too", () => {
+    const doc = String.raw`\begin{document}
+\begin{center}
+One centred line of words.
+\end{center}
+\end{document}
+`;
+    const view = editor(doc, doc.indexOf("centred") + 3);
+    expect(pageEnter(view)).toBe(true);
+    expect(drawingStale(view.state)).toBe(false);
+    const after = view.state.doc.line(view.state.doc.lineAt(view.state.selection.main.head).number);
+    const classes: string[] = [];
+    for (const deco of view.state.facet(EditorView.decorations)) {
+      const set = typeof deco === "function" ? deco(view) : deco;
+      set.between(after.from, after.from, (f, t, d) => void (f === t && d.spec.class && classes.push(d.spec.class)));
+    }
+    expect(classes.join(" ")).toContain("center");
+  });
+
+  it("redraws only the table typed in, which then holds its new source", () => {
+    const view = editor(tableDoc, tableDoc.indexOf("Text") + 2);
+    typeAt(view, tableDoc.indexOf("a &") + 1, "bc");
+    expect(drawingStale(view.state)).toBe(true);
+    expect(tableShown(view)).toEqual(["true"]);
   });
 });

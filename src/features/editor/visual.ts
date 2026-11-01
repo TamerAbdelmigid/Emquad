@@ -2,7 +2,6 @@
 // bullets, tables, figures and citations. What to draw is decided in visualModel.ts; this file
 // turns that into decorations.
 import {
-  type ChangeSet,
   EditorSelection,
   EditorState,
   type Extension,
@@ -542,13 +541,63 @@ function build(state: EditorState): Drawn {
   return { deco: Decoration.set(out, true), covers: Decoration.set(covers, true), touched: report.touched, stale: false };
 }
 
-/** Whether a change reaches anything drawn: then it must be drawn again at once. */
-function reaches(deco: DecorationSet, changes: ChangeSet): boolean {
-  let hit = false;
-  changes.iterChangedRanges((from, to) => {
-    if (!hit) deco.between(from, to, () => ((hit = true), false));
+/** What, typed or taken away, can change how the LaTeX around it reads. */
+const MEANINGFUL = /[\\{}$%&[\]\n]/;
+
+/** Whether the line `at` is on has a style of its own, such as centred, which a new line split from it would not get. */
+function styledLine(deco: DecorationSet, state: EditorState, at: number): boolean {
+  let from = state.doc.lineAt(at).from;
+  for (let n = 0; n < 50; n++) {
+    let styled = false;
+    let joined = -1;
+    deco.between(Math.max(0, from - 1), from, (f, t, d) => {
+      if (f === from && t === from && d.spec.class) styled = true;
+      // A line just after a hidden whole line has its style where that line starts, as build puts it.
+      else if (t === from && f < t && d.point && !d.spec.class && state.sliceDoc(t - 1, t) === "\n") joined = f;
+    });
+    if (styled) return true;
+    if (joined < 0) return false;
+    from = joined;
+  }
+  return false;
+}
+
+/**
+ * The drawing moved along by typing, to be drawn again once typing pauses; or null when the
+ * typing reaches something drawn, which must then be drawn again at once. Plain words typed
+ * strictly inside a style, such as bold text or a heading, only stretch it; typing in a table's
+ * cells redraws only that table, which keeps the cell being typed in as it is.
+ */
+function movedAlong(value: Drawn, tr: Transaction): Drawn | null {
+  const start = tr.startState;
+  let redraw = false;
+  const tables = new Set<number>();
+  tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+    if (redraw) return;
+    if (inserted.toString().includes("\n") && styledLine(value.deco, start, fromA)) return void (redraw = true);
+    // Letters just after a command's name, or taken from it, make it another command.
+    const plain = !MEANINGFUL.test(inserted.toString()) && !MEANINGFUL.test(start.sliceDoc(fromA, toA)) && !/\\[A-Za-z@]*$/.test(start.sliceDoc(Math.max(0, fromA - 40), fromA));
+    value.deco.between(fromA, toA, (from, to, d) => {
+      const inside = from < fromA && toA < to;
+      if (inside && plain && !d.point) return;
+      if (inside && d.spec.widget instanceof EditableTable) return void tables.add(from);
+      redraw = true;
+      return false;
+    });
   });
-  return hit;
+  if (redraw) return null;
+  let deco = value.deco.map(tr.changes);
+  let covers = value.covers.map(tr.changes);
+  for (const at of tables) {
+    const from = tr.changes.mapPos(at);
+    let to = from;
+    deco.between(from, from, (f, t, d) => (f === from && d.spec.widget instanceof EditableTable ? ((to = t), false) : undefined));
+    const table = Decoration.replace({ widget: new EditableTable(tr.state.sliceDoc(from, to)) }).range(from, to);
+    const others = (f: number, _t: number, d: Decoration) => f !== from || !(d.spec.widget instanceof EditableTable);
+    deco = deco.update({ filter: others, filterFrom: from, filterTo: from, add: [table] });
+    covers = covers.update({ filter: others, filterFrom: from, filterTo: from, add: [table] });
+  }
+  return { deco, covers, touched: value.touched, stale: true };
 }
 
 /**
@@ -588,10 +637,16 @@ const drawing = StateField.define<Drawn>({
     if (tr.docChanged) {
       // Typing in plain text moves what is drawn along with it, and it is drawn again once
       // typing pauses: drawing a long document takes longer than a keystroke should. A change
-      // that reaches anything drawn, or one made other than by typing, is drawn at once.
-      const typing = tr.isUserEvent("input.type") || tr.isUserEvent("delete");
-      if (typing && !reaches(value.deco, tr.changes)) return { deco: value.deco.map(tr.changes), covers: value.covers.map(tr.changes), touched: value.touched, stale: true };
-      return build(tr.state);
+      // that reaches anything drawn, or one made other than by typing, is drawn at once. Enter,
+      // a line break or two, is typing too.
+      let [blank, breaks] = [true, false];
+      tr.changes.iterChanges((_fa, _ta, _fb, _tb, inserted) => {
+        blank &&= !/\S/.test(inserted.toString());
+        breaks ||= inserted.toString().includes("\n");
+      });
+      const enter = blank && breaks && tr.annotation(Transaction.userEvent) === "input";
+      const typing = enter || tr.isUserEvent("input.type") || tr.isUserEvent("delete");
+      return (typing && movedAlong(value, tr)) || build(tr.state);
     }
     if (tr.startState.field(revealed, false) !== tr.state.field(revealed, false)) return build(tr.state);
     // The cursor moving through plain text, touching nothing before or after, changes nothing.

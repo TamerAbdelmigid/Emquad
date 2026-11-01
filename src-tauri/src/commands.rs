@@ -791,14 +791,20 @@ pub fn dictionary_remove(state: State<AppState>, word: String) -> Result<Setting
 pub struct Engines {
     /// Emquad's bundled compiler is present.
     pub tectonic: bool,
-    /// A latexmk from a TeX distribution is on this computer.
+    /// A latexmk from a TeX distribution is on this computer, and can run.
     pub latexmk: bool,
+    /// MiKTeX's latexmk is on this computer, but no Perl to run it.
+    pub latexmk_needs_perl: bool,
 }
 
 #[tauri::command(async)]
 pub fn engines_available(state: State<AppState>) -> Engines {
     let (tectonic, latexmk) = compile::available(&state.sidecar_dirs);
-    Engines { tectonic, latexmk }
+    Engines {
+        tectonic,
+        latexmk: latexmk.is_ok(),
+        latexmk_needs_perl: latexmk == Err(compile::NoLatexmk::NeedsPerl),
+    }
 }
 
 #[tauri::command(async)]

@@ -70,7 +70,7 @@ Not built in 0.15.0–0.19.0, from `mockup/proposal-visual-word.html`: a ruler w
 ### Speed
 
 - **Opening History, or a project,** works out whether anything changed since the last version by reading every file of the project, which takes about a second for 200 MB of pictures. Remembering each file's size and time of change would avoid it, but on file systems that keep times only to two seconds an edit of the same length could then go unseen by a snapshot, so it has not been done.
-- **Very long documents** are drawn again in about 14 ms (5,000 lines, 50 tables) once typing pauses, and read for spelling in about 100 ms; both happen only after a pause, not while typing.
+- **Very long documents** are drawn again in about 14 ms (5,000 lines, 50 tables) once typing pauses, and read for spelling in about 40 ms; both happen only after a pause, not while typing.
 
 ### Comments
 

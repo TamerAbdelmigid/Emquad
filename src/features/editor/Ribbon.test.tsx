@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 // The ribbon shows what is asked for from elsewhere: Insert ▸ Symbol… opens the Symbol panel,
 // which lives on the Insert tab, whichever tab was showing.
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Ribbon } from "./Ribbon";
 import { buffers } from "./buffers";
 import type { Setup } from "./documentSetup";
+import { store } from "../../state/store";
 
 afterEach(cleanup);
 
@@ -360,5 +362,26 @@ describe("Ribbon", () => {
         widths.panel = 520;
       }
     });
+  });
+});
+
+describe("Ribbon while typing", () => {
+  it("is not drawn again for each keystroke or cursor move, only when what it shows changes", () => {
+    vi.useFakeTimers();
+    try {
+      let renders = 0;
+      render(
+        <Profiler id="ribbon" onRender={() => renders++}>
+          <Ribbon {...props} symbolsOpen={false} />
+        </Profiler>,
+      );
+      act(() => void vi.advanceTimersByTime(500));
+      renders = 0;
+      for (let column = 2; column < 12; column++) act(() => store().set({ cursor: { line: 3, column } }));
+      act(() => void vi.advanceTimersByTime(500));
+      expect(renders).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

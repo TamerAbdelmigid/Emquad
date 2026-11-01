@@ -561,26 +561,38 @@ interface Here {
  * would hold up typing. Very long files are not read at all.
  */
 function useHere(): Here | null {
-  const cursor = useStore((s) => s.cursor);
   const active = useStore((s) => s.active);
   const [here, setHere] = useState<Here | null>(null);
   useEffect(() => {
-    const timer = window.setTimeout(() => {
+    let timer = 0;
+    const read = () => {
       const text = active ? buffers.text(active) : undefined;
       const at = buffers.cursorAt();
       if (text === undefined || at === null || text.length > 400_000) return setHere(null);
       const envs = environments(text);
-      setHere({
+      const next: Here = {
         style: headingAt(text, at)?.level ?? blockStyleAt(text, at, envs) ?? "normal",
         heads: formatAt(text, at),
         list: listAt(text, at),
         numbering: numberingAt(text, at),
         alignment: alignmentAt(text, at, envs),
         float: floatAt(text, at),
-      });
-    }, 120);
-    return () => window.clearTimeout(timer);
-  }, [cursor, active]);
+      };
+      // The ribbon is drawn again only when what it shows changes, not at every rest of the cursor.
+      setHere((now) => (now && JSON.stringify(now) === JSON.stringify(next) ? now : next));
+    };
+    const later = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(read, 120);
+    };
+    later();
+    // Followed outside rendering: the cursor moves at every keystroke, and the ribbon is large.
+    const stop = useStore.subscribe((s, before) => s.cursor !== before.cursor && later());
+    return () => {
+      window.clearTimeout(timer);
+      stop();
+    };
+  }, [active]);
   return here;
 }
 

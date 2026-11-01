@@ -59,3 +59,33 @@ test.each([
   // Drawn again once typing pauses: well under the pause itself.
   expect(redraw).toBeLessThan(150);
 });
+
+// In the page view, words typed inside bold text, a heading or a table cell, and Enter in a
+// paragraph, are typing too: each once redrew the whole document, about 30 ms here.
+test("the page view keeps up with typing inside styles and tables, and with Enter", { timeout: 120000 }, () => {
+  const doc = makeDoc();
+  const prose = doc.indexOf("Some prose line 3001 with");
+  const base = EditorState.create({ doc, extensions: [visualPage], selection: { anchor: prose } });
+  const time = (n: number, step: () => void) => {
+    step();
+    const t0 = performance.now();
+    for (let i = 0; i < n; i++) step();
+    return (performance.now() - t0) / n;
+  };
+  /** Typing `insert` again and again from `from`, the cursor there or, with `away`, left where it is. */
+  const typing = (from: number, insert: string, userEvent: string, away = false) => {
+    let state = base;
+    let at = from;
+    return time(10, () => {
+      state = state.update({ changes: { from: at, insert }, ...(away ? {} : { selection: { anchor: at + insert.length } }), userEvent }).state;
+      at += insert.length;
+    });
+  };
+  const bold = doc.indexOf(r`\textbf{bold}`, prose) + r`\textbf{bo`.length;
+  const heading = doc.indexOf(r`\section{Section `, prose) + r`\section{Sec`.length;
+  const cell = doc.indexOf("Row 3 ", doc.indexOf(r`\begin{tabular}`, prose)) + 2;
+  expect(typing(bold, "a", "input.type")).toBeLessThan(10);
+  expect(typing(heading, "a", "input.type")).toBeLessThan(10);
+  expect(typing(prose + 5, "\n\n", "input")).toBeLessThan(10);
+  expect(typing(cell, "a", "input.type", true)).toBeLessThan(10);
+});

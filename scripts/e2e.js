@@ -455,10 +455,23 @@
       await ok(text(".proj .st") === "Compiled", `the document laid out in landscape, two columns, with line numbers and a header compiles (${text(".proj .st")})`);
       clearInterval(watch);
       await ok(errors.length === 0, `the Layout tools, used one after another, each compile without an error${errors.length ? `: ${errors.join(" | ")}` : ""}`);
-      const first = await until("a page break drawn", () => $(".cm-v-pagebreak"));
       const starts = await invoke("synctex_page_starts", { file: "main.tex" });
+      // The editor draws only the text near what is on screen, and a break with it; where the
+      // screen ends depends on the window. So the breaks are counted in the editor's state, and
+      // the first is scrolled to before it is looked at.
+      const { pagesState } = await import("/src/features/editor/visual.ts");
+      let marks = [];
+      // This compile's breaks, not those of a Layout compile before it, which may still be shown.
+      await until("the page breaks from the compile", () => {
+        buffers.run((v) => ((marks = v.state.field(pagesState).marks), true));
+        return marks.length === starts.length - 1;
+      });
+      buffers.run((v) => (v.dispatch({ effects: v.constructor.scrollIntoView(marks[0].at, { y: "center" }) }), true));
+      // Drawn scrolled before it is looked at, so a later break drawn before the scroll is not taken for it.
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const first = await until("a page break drawn", () => $(".cm-v-pagebreak"));
       await ok(
-        first.getAttribute("aria-label") === "Page 2" && $$(".cm-v-pagebreak").length === starts.length - 1 && first.querySelector(".cm-v-pb-head")?.textContent === "Draft for review",
+        first.getAttribute("aria-label") === "Page 2" && marks.length === starts.length - 1 && first.querySelector(".cm-v-pb-head")?.textContent === "Draft for review",
         `the page view breaks the pages where the compile broke them (${starts.length - 1} breaks), each with the header at the top of the next page`,
       );
       await shot("02-layout");
