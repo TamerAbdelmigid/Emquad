@@ -16,30 +16,30 @@ name = "emquad_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "=2.7.2", features = [] }
 
 [features]
 # Compiles the test harness (src/e2e.rs) into a release build. Never used for the installer.
 e2e = []
 
 [dependencies]
-tauri = { version = "2", features = [] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tauri-plugin-dialog = "2"
-thiserror = "2.0.21"
-git2 = { version = "0.21.0", default-features = false, features = ["vendored-libgit2"] }
-zip = { version = "9.0.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-similar = "3.2.0"
-flate2 = "1.1.10"
-regex = "1.13.1"
-notify = "8.2.0"
-chrono = "0.4.45"
-uuid = { version = "1.28.0", features = ["v4"] }
-ts-rs = "12.0.1"
-tempfile = "3.27.0"
-tauri-plugin-single-instance = "2"
-lopdf = { version = "0.45.0", default-features = false }
+tauri = { version = "=2.12.3", features = [] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+tauri-plugin-dialog = "=2.8.2"
+thiserror = "=2.0.21"
+git2 = { version = "=0.21.0", default-features = false, features = ["vendored-libgit2"] }
+zip = { version = "=9.0.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+similar = "=3.2.0"
+flate2 = "=1.1.10"
+regex = "=1.13.1"
+notify = "=8.2.0"
+chrono = "=0.4.45"
+uuid = { version = "=1.28.0", features = ["v4"] }
+ts-rs = "=12.0.1"
+tempfile = "=3.27.0"
+tauri-plugin-single-instance = "=2.5.3"
+lopdf = { version = "=0.45.0", default-features = false }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -51,5 +51,4 @@ panic = "abort"
 strip = true
 
 [dev-dependencies]
-proptest = "1.12.0"
-tempfile = "3.27.0"
+proptest = "=1.12.0"
