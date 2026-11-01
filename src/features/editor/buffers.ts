@@ -17,7 +17,7 @@ import { HighlightStyle, StreamLanguage, bracketMatching, syntaxHighlighting } f
 import { stex } from "@codemirror/legacy-modes/mode/stex";
 import { type Diagnostic as CmDiagnostic, lintGutter, setDiagnostics } from "@codemirror/lint";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorSelection, EditorState, type Extension, Transaction, type TransactionSpec } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, type Extension, type Text, Transaction, type TransactionSpec } from "@codemirror/state";
 import {
   EditorView,
   drawSelection,
@@ -115,7 +115,13 @@ function apply(path: string, spec: TransactionSpec) {
   states.set(path, next);
   // A file not on screen has no editor to see the change: its tab is marked here, so that it is
   // saved with the others.
-  if (next.doc !== state.doc) markDirty(path, next.doc.toString() !== saved.get(path));
+  if (next.doc !== state.doc) markDirty(path, unsaved(path, next.doc));
+}
+
+/** Whether a file's text differs from what was last saved; told by the length when it can be, without copying the text. */
+function unsaved(path: string, doc: Text): boolean {
+  const was = saved.get(path);
+  return was === undefined || doc.length !== was.length || doc.toString() !== was;
 }
 
 /** Show whether a file has changes not saved, on its tab. */
@@ -280,7 +286,7 @@ function extensions(path: string): Extension[] {
       indentWithTab,
     ]),
     EditorView.updateListener.of((update) => {
-      if (update.docChanged) markDirty(path, update.state.doc.toString() !== saved.get(path));
+      if (update.docChanged) markDirty(path, unsaved(path, update.state.doc));
       if (update.selectionSet || update.docChanged) {
         const head = update.state.selection.main.head;
         const line = update.state.doc.lineAt(head);

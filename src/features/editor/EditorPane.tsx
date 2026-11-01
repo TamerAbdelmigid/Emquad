@@ -277,13 +277,15 @@ function useSetup(path: string | null, mainFile: string): Setup | null {
 function LatexPath({ path }: { path: string | null }) {
   const cursor = useStore((s) => s.cursor);
   const [parts, setParts] = useState<string[]>([]);
+  // Read once the cursor rests, as the ribbon reads it: not at every keystroke.
   useEffect(() => {
-    const frame = requestAnimationFrame(() => {
+    const timer = window.setTimeout(() => {
       const text = path ? buffers.text(path) : undefined;
       const at = buffers.cursorAt();
-      setParts(text === undefined || at === null || text.length > 400_000 ? [] : latexPath(text, at));
-    });
-    return () => cancelAnimationFrame(frame);
+      const next = text === undefined || at === null || text.length > 400_000 ? [] : latexPath(text, at);
+      setParts((now) => (now.join("\n") === next.join("\n") ? now : next));
+    }, 120);
+    return () => window.clearTimeout(timer);
   }, [path, cursor]);
   const shown = ["document", ...parts];
   return (
