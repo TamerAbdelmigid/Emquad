@@ -8,7 +8,7 @@ import { Icon, Mark, Menu } from "../design/ui";
 import { EditorPane, WITH_CHAPTERS } from "../features/editor/EditorPane";
 import { buffers, onFormatNeeds, setHandlers } from "../features/editor/buffers";
 import { INSERT } from "../features/editor/insertions";
-import { outline } from "../features/editor/latex";
+import { type OutlineItem, outline } from "../features/editor/latex";
 import { onPastedNeeds, onPastedPicture } from "../features/editor/paste";
 import { onBlockPicture, onEditFormula, onListNeeds, onToggleMarks } from "../features/editor/visual";
 import { lspReceive, setDisplay, stopLsp } from "../features/editor/lsp";
@@ -42,7 +42,7 @@ export function App() {
   // and every line the compiler writes: the parts that show them read them themselves.
   const s = useStore(useShallow(withoutBusyFields));
   const { set, notify } = s;
-  const [outlineText, setOutlineText] = useState("");
+  const [sections, setSections] = useState<OutlineItem[]>([]);
   const [focusFile, setFocusFile] = useState<string | null>(null);
   /** A bundle the app was started with, waiting to be opened. */
   const [startupBundle, setStartupBundle] = useState<string | null>(null);
@@ -127,14 +127,17 @@ export function App() {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
-  // The outline follows the active buffer; reading it on a timer keeps typing cheap.
+  // The outline follows the active buffer; reading it on a timer keeps typing cheap. The app is
+  // drawn again only when the outline itself changes, not whenever the text has.
   useEffect(() => {
-    const read = () => setOutlineText((s.active && buffers.text(s.active)) || "");
+    const read = () => {
+      const next = outline((s.active && buffers.text(s.active)) || "");
+      setSections((now) => (JSON.stringify(now) === JSON.stringify(next) ? now : next));
+    };
     read();
     const timer = window.setInterval(read, 800);
     return () => window.clearInterval(timer);
   }, [s.active]);
-  const sections = useMemo(() => outline(outlineText), [outlineText]);
 
   // The page view draws the file on screen broken into pages where the last compile broke them.
   useEffect(() => {

@@ -47,11 +47,18 @@ export function countWords(text: string): number {
 /** `text` with everything that is not prose blanked out, every offset kept where it was. */
 function proseOnly(text: string): string {
   // Everything that is not prose is blanked out, keeping every offset where it was.
-  const chars = Array.from({ length: text.length }, (_, i) => text[i]);
+  const chars = text.split("");
+  // Joined again only when something was blanked since: joining a long document takes a while.
+  let joined: string | null = text;
   const blank = (from: number, to: number) => {
-    for (let i = Math.max(0, from); i < Math.min(to, chars.length); i++) if (chars[i] !== "\n") chars[i] = " ";
+    for (let i = Math.max(0, from); i < Math.min(to, chars.length); i++) {
+      if (chars[i] !== "\n" && chars[i] !== " ") {
+        chars[i] = " ";
+        joined = null;
+      }
+    }
   };
-  const current = () => chars.join("");
+  const current = () => (joined ??= chars.join(""));
 
   for (const m of text.matchAll(/(?<!\\)%.*$/gm)) blank(m.index, m.index + m[0].length);
 
