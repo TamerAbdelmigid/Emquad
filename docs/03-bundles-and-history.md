@@ -5,7 +5,7 @@ This document defines how versions are stored, what a `.emquad` file contains, a
 ## Model
 
 - A **version** is a complete state of the project's files at a moment, with an author, a time and a description. Versions form a graph: each has one parent (an ordinary snapshot), two parents (a merge), or none (the first).
-- The **working copy** is the files on disk right now. It is shown at the top of the History list but is not a stored version until snapshotted.
+- The **working copy** is the files on disk right now. It is shown at the top of the History list but is not a stored version until snapshotted. To show it, History reads again only the files whose size or time of change differs from when it last read them (and any changed in the last two seconds); taking a version, restoring and every check before a merge read every file, since a file can change without its size and time doing so.
 - A **snapshot** is a version the user (or the app, automatically) recorded.
 - A **bundle** is a `.emquad` file: the versions needed to reconstruct one head version, plus that head's files in readable form.
 

@@ -68,6 +68,8 @@ pub struct Session {
     pub graphics_paths: crate::project::GraphicsPaths,
     /// The references read from each `.bib` file, until it changes.
     pub bibs: index::BibCache,
+    /// What each working file was last stored as, for showing History without reading every file.
+    pub working: crate::history::WorkingCache,
 }
 
 type SyncTexStamp = (PathBuf, u64, Option<std::time::SystemTime>);
@@ -561,7 +563,8 @@ pub fn pdf_save_with_changes(
     let pdf = compiled_pdf(&p)?;
     let sync = synctex(&session, &p)?;
     let h = History::open(&p)?;
-    let (old, new) = trees(&p, &h, WORKING, Some(&version))?;
+    // Written into a file to send: every working file read, none taken from the cache.
+    let (old, new) = trees(&p, &h, WORKING, Some(&version), None)?;
     let mut diffs = Vec::new();
     for file in h.changed_files(old, new)? {
         if file.status != "deleted" && file.path.to_lowercase().ends_with(".tex") {
@@ -1147,7 +1150,7 @@ fn author(state: &AppState) -> Result<crate::history::Author> {
 pub fn history_list(window: tauri::Window, state: State<AppState>) -> Result<HistoryList> {
     let session = state.session(window.label());
     let p = current(&session)?;
-    History::open(&p)?.list(&p)
+    History::open(&p)?.list_for_display(&p, &session.working)
 }
 
 #[tauri::command(async)]
@@ -1183,15 +1186,21 @@ pub fn history_keep_while_writing(window: tauri::Window, state: State<AppState>)
 }
 
 /// `against` of `None` means the version's natural comparison (see `History::natural_base`).
+/// With `cache`, for showing only, the working copy's unchanged files are not read again.
 fn trees(
     p: &Project,
     h: &History,
     version: &str,
     against: Option<&str>,
+    cache: Option<&crate::history::WorkingCache>,
 ) -> Result<(git2::Oid, git2::Oid)> {
-    let new = h.tree_for(p, version)?;
+    let tree = |spec: &str| match cache {
+        Some(cache) => h.tree_for_display(p, spec, cache),
+        None => h.tree_for(p, spec),
+    };
+    let new = tree(version)?;
     let old = match against {
-        Some(a) => h.tree_for(p, a)?,
+        Some(a) => tree(a)?,
         None => h.natural_base(version)?,
     };
     Ok((old, new))
@@ -1207,7 +1216,7 @@ pub fn history_changed_files(
     let session = state.session(window.label());
     let p = current(&session)?;
     let h = History::open(&p)?;
-    let (old, new) = trees(&p, &h, &version, against.as_deref())?;
+    let (old, new) = trees(&p, &h, &version, against.as_deref(), Some(&session.working))?;
     h.changed_files(old, new)
 }
 
@@ -1222,7 +1231,7 @@ pub fn history_file_diff(
     let session = state.session(window.label());
     let p = current(&session)?;
     let h = History::open(&p)?;
-    let (old, new) = trees(&p, &h, &version, against.as_deref())?;
+    let (old, new) = trees(&p, &h, &version, against.as_deref(), Some(&session.working))?;
     h.file_diff(old, new, &path)
 }
 
