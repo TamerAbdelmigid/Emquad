@@ -391,8 +391,6 @@ pub fn pandoc_available() -> bool {
     crate::pandoc::find().is_some()
 }
 
-/// Turn the document into a Word file where the user chose, with the references of the .bib
-/// files `bibliographies` (project paths). What Pandoc warned about.
 /// Run a long command on a thread kept for blocking work, so that it does not hold up the
 /// threads that answer the window's quick requests: what is typed going to texlab, a save.
 async fn blocking<T: Send + 'static>(
@@ -403,6 +401,8 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| Error::app("internal", format!("The work stopped unexpectedly: {e}")))?
 }
 
+/// Turn the document into a Word file where the user chose, with the references of the .bib
+/// files `bibliographies` (project paths). What Pandoc warned about.
 #[tauri::command]
 pub async fn word_export(
     app: AppHandle,
@@ -1611,14 +1611,15 @@ fn review_finish_blocking(
 ) -> Result<String> {
     let session = state.session(window.label());
     let p = current(&session)?;
-    Ok(review::finish_with(
+    let merged = review::finish_with(
         &p,
         &History::open(&p)?,
         &author(&state)?,
         &bundle_id,
         &session.reviews,
-    )?
-    .to_string())
+    )?;
+    session.reviews.forget();
+    Ok(merged.to_string())
 }
 
 #[tauri::command(async)]
@@ -1628,7 +1629,9 @@ pub fn review_cancel(
     bundle_id: String,
 ) -> Result<()> {
     let session = state.session(window.label());
-    review::cancel(&current(&session)?, &bundle_id)
+    review::cancel(&current(&session)?, &bundle_id)?;
+    session.reviews.forget();
+    Ok(())
 }
 
 // ---------- language server ----------

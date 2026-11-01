@@ -538,8 +538,6 @@ impl Project {
         Ok(out)
     }
 
-    /// What the user's files are now, by path, size and time of last change: two that differ
-    /// mean that some file was written, added or removed in between.
     /// Each `.tex` file with its size and time of change, in the order they are found.
     fn tex_stamp(&self) -> Vec<(String, u64, Option<SystemTime>)> {
         self.walk_files()
@@ -554,6 +552,8 @@ impl Project {
             .collect()
     }
 
+    /// What the user's files are now, by path, size and time of last change: two that differ
+    /// mean that some file was written, added or removed in between.
     pub fn fingerprint(&self) -> Result<Vec<(String, u64, Option<std::time::SystemTime>)>> {
         self.walk_files()?
             .into_iter()

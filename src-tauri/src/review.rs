@@ -337,6 +337,13 @@ struct Planned {
 #[derive(Default)]
 pub struct ReviewPlans(Mutex<Option<Arc<Planned>>>);
 
+impl ReviewPlans {
+    /// Let go of the plan, and the files it holds, once its review is finished or cancelled.
+    pub fn forget(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 fn planned(history: &History, session: &Session, plans: &ReviewPlans) -> Result<Arc<Planned>> {
     let from = (
         session.base.clone(),
@@ -1172,6 +1179,8 @@ mod tests {
         // Planned once for all of these.
         assert!(Arc::ptr_eq(&first, &kept()));
         finish_with(a, ha, &me, id, &plans).unwrap();
+        plans.forget();
+        assert!(plans.0.lock().unwrap().is_none());
         assert_eq!(
             file(a, "main.tex"),
             "one\ntwo\nthree\nfour\nfive\nsix\ntheirs\n"

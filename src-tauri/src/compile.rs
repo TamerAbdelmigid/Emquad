@@ -212,8 +212,6 @@ pub fn pdf_path(project: &Project) -> PathBuf {
     project.build_dir().join(stem).with_extension("pdf")
 }
 
-/// Run one compile. `running` holds the child's process id while it runs so another thread can
-/// cancel it; `on_log` receives output lines as they arrive.
 /// Pass the compiler's lines on as they come, gathered into one call at most every `every`, and
 /// return them all: a long document prints tens of thousands of lines, and each call reaches the
 /// window as a message of its own.
@@ -247,6 +245,8 @@ fn relay(
     }
 }
 
+/// Run one compile. `running` holds the child's process id while it runs so another thread can
+/// cancel it; `on_log` receives output lines as they arrive.
 pub fn run(
     project: &Project,
     engine: &dyn Engine,

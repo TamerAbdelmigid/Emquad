@@ -685,7 +685,7 @@ function withoutBusyFields(state: State): Omit<State, "cursor" | "log"> {
 let pendingLog: string[] = [];
 function logLines(lines: string[]) {
   const waiting = pendingLog.length > 0;
-  pendingLog.push(...lines);
+  for (const line of lines) pendingLog.push(line);
   if (waiting || !pendingLog.length) return;
   requestAnimationFrame(() => {
     const lines = pendingLog;
