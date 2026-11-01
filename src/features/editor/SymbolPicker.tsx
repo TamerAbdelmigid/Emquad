@@ -1,9 +1,9 @@
 // The Symbol button and its panel: symbols, accents and structures to choose from, found by
 // category or by searching, each shown as it will print. What is chosen is written the way the
 // place it goes needs (see symbols.ts), into the text or into the table cell being worked on.
-import katex from "katex";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { buffers } from "./buffers";
+import { katexNow, katexReady } from "./inlineTex";
 import { CATEGORIES, type Sym, findSymbols, insertion, symbolId, symbolsById } from "./symbols";
 
 const COLUMNS = 10;
@@ -14,6 +14,9 @@ function Glyph({ sym, big = false }: { sym: Sym; big?: boolean }) {
   const tex = sym.preview ?? sym.math;
   // Spaces print as nothing; their tile shows a sign for them instead.
   if (!tex || /^\\(?:,|quad)$/.test(tex)) return <span className="sym-text">{sym.glyph}</span>;
+  const katex = katexNow();
+  // Until KaTeX has arrived, its character; the panel is drawn again when it has.
+  if (!katex) return <span className="sym-text">{sym.glyph}</span>;
   let html = drawn.get(tex);
   if (html === undefined) {
     try {
@@ -49,6 +52,9 @@ export function SymbolPicker(p: Props) {
   const [focus, setFocus] = useState(0);
   /** The panel stays open after a symbol is put in, for writing several in a row. */
   const [keep, setKeep] = useState(false);
+  // Drawn again once KaTeX has arrived, so the symbols are typeset.
+  const [, setTypeset] = useState(katexNow() !== null);
+  useEffect(() => void katexReady.then(() => setTypeset(true)), []);
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const grid = useRef<HTMLDivElement>(null);
