@@ -66,6 +66,8 @@ pub struct Session {
     pub synctex: Mutex<Option<(SyncTexStamp, Arc<SyncTex>)>>,
     /// The `\graphicspath` folders, read again only when a `.tex` file has changed.
     pub graphics_paths: crate::project::GraphicsPaths,
+    /// The references read from each `.bib` file, until it changes.
+    pub bibs: index::BibCache,
 }
 
 type SyncTexStamp = (PathBuf, u64, Option<std::time::SystemTime>);
@@ -729,7 +731,7 @@ pub fn project_search(
 #[tauri::command(async)]
 pub fn project_index(window: tauri::Window, state: State<AppState>) -> Result<ProjectIndex> {
     let session = state.session(window.label());
-    index::build(&current(&session)?)
+    index::build_with(&current(&session)?, &session.bibs)
 }
 
 #[tauri::command(async)]
