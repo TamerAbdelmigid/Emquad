@@ -1,5 +1,7 @@
 // The environments whose body is mathematics: LaTeX's own, amsmath's, and a few from packages
-// common in papers. One list, so that visual mode, spelling and the symbol panel agree.
+// common in papers. One list, so that visual mode, spelling and the symbol panel agree. With
+// them, the environments whose body is taken as written, and the commands that put text in
+// mathematics, kept here for the same reason.
 
 export const MATH_ENVIRONMENTS = ["equation", "align", "alignat", "flalign", "gather", "multline", "eqnarray", "displaymath", "math", "dmath", "IEEEeqnarray"];
 
@@ -8,6 +10,18 @@ export const MATH_ENVIRONMENT = new RegExp(`^(?:${MATH_ENVIRONMENTS.join("|")})\
 
 /** The names alternated, for building a larger pattern. */
 export const MATH_NAMES = `(?:${MATH_ENVIRONMENTS.join("|")})\\*?`;
+
+/** The environments whose body is taken as written, not read as LaTeX: code, verbatim text, files. */
+export const VERBATIM_ENVIRONMENTS = ["verbatim", "Verbatim", "BVerbatim", "lstlisting", "minted", "alltt", "comment", "filecontents"];
+
+/** Matches the name of one of them, starred or not. */
+export const VERBATIM_ENVIRONMENT = new RegExp(`^(?:${VERBATIM_ENVIRONMENTS.join("|")})\\*?$`);
+
+/** The names alternated, for building a larger pattern. */
+export const VERBATIM_NAMES = `(?:${VERBATIM_ENVIRONMENTS.join("|")})\\*?`;
+
+/** The commands whose argument, inside mathematics, is text again. */
+export const TEXT_IN_MATH = /^(?:text|textrm|textit|textbf|textsf|texttt|textnormal|textup|mbox|hbox|intertext|shortintertext|emph)$/;
 
 /**
  * What KaTeX is given to draw an environment's body. The environments that line equations up

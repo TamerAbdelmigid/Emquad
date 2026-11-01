@@ -6,6 +6,7 @@
 // a rule this module does not model, a comment inside a cell, verbatim text) is reported as not
 // editable, so the editor shows it read-only and never rewrites it.
 import { COMMENT_START } from "./latexComments";
+import { TEXT_IN_MATH, VERBATIM_ENVIRONMENT, VERBATIM_NAMES } from "./mathEnvironments";
 
 export type Align = "l" | "c" | "r";
 
@@ -142,7 +143,7 @@ const UNKNOWN = new Set([
   "diagbox", "nopagebreak", "pagebreak", "captionof", "mintinline", "path", "nolinkurl", "crcr", "caption", "label",
 ]);
 /** Environments whose text is not LaTeX, which a cell cannot be laid out around. */
-const VERBATIM_ENVS = /^(?:verbatim\*?|Verbatim|lstlisting|minted|comment|filecontents\*?)$/;
+const VERBATIM_BEGIN = new RegExp(String.raw`^\\begin\{(${VERBATIM_NAMES})\}`);
 /** The commands for rules and the space between rows that this module reads. */
 const RULES = new Set(["hline", "cline", "toprule", "midrule", "bottomrule", "cmidrule", "addlinespace"]);
 /** Any other command that draws a rule between rows, whatever package it comes from. */
@@ -384,7 +385,7 @@ function readTable(source: string, withRanges = false): Parsed | Read {
           // An environment inside a cell is taken whole, its own & and \\ included.
           const env = /^\{([^{}]*)\}/.exec(body.slice(i + 6));
           if (!env) return no("An environment inside it is not written in a way that can be followed");
-          if (VERBATIM_ENVS.test(env[1])) return no("It has verbatim text inside it");
+          if (VERBATIM_ENVIRONMENT.test(env[1])) return no("It has verbatim text inside it");
           const end = endOf(body, i, env[1]);
           if (end < 0) return no("An environment inside it is not finished");
           add(body.slice(i, end), i);
@@ -1484,7 +1485,7 @@ function uncommented(text: string): { clean: string; sure: boolean } {
     } else if (ch !== "\\") i++;
     else {
       const rest = text.slice(i, i + 40);
-      const env = /^\\begin\{(verbatim\*?|Verbatim|lstlisting|minted|comment|filecontents\*?)\}/.exec(rest);
+      const env = VERBATIM_BEGIN.exec(rest);
       const inline = /^\\(?:verb|lstinline|mintinline|Verb|path|nolinkurl)\*?(?![a-zA-Z@])/.exec(rest);
       const address = /^\\(?:url|href|hyperref|nolinkurl|path)[ \t]*\{/.exec(rest);
       if (address) {
@@ -2079,7 +2080,6 @@ function withoutLiterals(text: string, literal: Uint8Array): string {
 }
 
 /** Commands whose argument is text again, inside a formula. */
-const TEXT_IN_MATH = /^(?:text|textrm|textit|textbf|textsf|texttt|textnormal|textup|mbox|hbox|intertext|emph)$/;
 
 /**
  * For each place in `text` (one more than it has characters), what it stands in: 0 for text,

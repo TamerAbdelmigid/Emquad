@@ -38,6 +38,11 @@ describe("paragraphs", () => {
   it("are read past environments written in a comment", () => {
     expect(environments("% \\begin{center}\n\\begin{quote}x\\end{quote}").map((e) => e.name)).toEqual(["quote"]);
   });
+
+  it("are read past what a file written out by filecontents holds, as past verbatim text", () => {
+    const text = "\\begin{filecontents*}{notes.tex}\n\\begin{center}\nx\n\\end{center}\n\\end{filecontents*}\n\\begin{quote}x\\end{quote}";
+    expect(environments(text).map((e) => e.name)).toEqual(["filecontents*", "quote"]);
+  });
 });
 
 describe("alignment", () => {
