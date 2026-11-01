@@ -393,8 +393,27 @@ pub fn pandoc_available() -> bool {
 
 /// Turn the document into a Word file where the user chose, with the references of the .bib
 /// files `bibliographies` (project paths). What Pandoc warned about.
-#[tauri::command(async)]
-pub fn word_export(
+/// Run a long command on a thread kept for blocking work, so that it does not hold up the
+/// threads that answer the window's quick requests: what is typed going to texlab, a save.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| Error::app("internal", format!("The work stopped unexpectedly: {e}")))?
+}
+
+#[tauri::command]
+pub async fn word_export(
+    app: AppHandle,
+    window: tauri::Window,
+    dest: String,
+    bibliographies: Vec<String>,
+) -> Result<Vec<String>> {
+    blocking(move || word_export_blocking(window, app.state(), dest, bibliographies)).await
+}
+
+fn word_export_blocking(
     window: tauri::Window,
     state: State<AppState>,
     dest: String,
@@ -445,8 +464,18 @@ fn folder_name(stem: &str) -> String {
 
 /// Make a new project from a Word file, in a folder named after it inside `parent_dir` (or
 /// "Name 2" and so on when that one has files in it), and open it.
-#[tauri::command(async)]
-pub fn word_import(
+#[tauri::command]
+pub async fn word_import(
+    app: AppHandle,
+    window: tauri::Window,
+    source: String,
+    parent_dir: String,
+) -> Result<WordImport> {
+    blocking(move || word_import_blocking(app.clone(), window, app.state(), source, parent_dir))
+        .await
+}
+
+fn word_import_blocking(
     app: AppHandle,
     window: tauri::Window,
     state: State<AppState>,
@@ -534,8 +563,16 @@ fn pdf_destination(dest: &str) -> Result<&Path> {
 
 /// Save a copy of the PDF where the user chose with each open comment on it, as a PDF viewer
 /// shows comments. How many were put on.
-#[tauri::command(async)]
-pub fn pdf_save_with_comments(
+#[tauri::command]
+pub async fn pdf_save_with_comments(
+    app: AppHandle,
+    window: tauri::Window,
+    dest: String,
+) -> Result<usize> {
+    blocking(move || pdf_save_with_comments_blocking(window, app.state(), dest)).await
+}
+
+fn pdf_save_with_comments_blocking(
     window: tauri::Window,
     state: State<AppState>,
     dest: String,
@@ -552,8 +589,19 @@ pub fn pdf_save_with_comments(
 
 /// Save a copy of the PDF where the user chose with what changed since `version` marked on
 /// it, that version named `label` in the notes. How many marks were put on.
-#[tauri::command(async)]
-pub fn pdf_save_with_changes(
+#[tauri::command]
+pub async fn pdf_save_with_changes(
+    app: AppHandle,
+    window: tauri::Window,
+    version: String,
+    label: String,
+    dest: String,
+) -> Result<usize> {
+    blocking(move || pdf_save_with_changes_blocking(window, app.state(), version, label, dest))
+        .await
+}
+
+fn pdf_save_with_changes_blocking(
     window: tauri::Window,
     state: State<AppState>,
     version: String,
@@ -992,8 +1040,12 @@ pub fn picture_import(
 
 // ---------- compile ----------
 
-#[tauri::command(async)]
-pub fn compile_run(
+#[tauri::command]
+pub async fn compile_run(app: AppHandle, window: tauri::Window) -> Result<BuildOutput> {
+    blocking(move || compile_run_blocking(app.clone(), window, app.state())).await
+}
+
+fn compile_run_blocking(
     app: AppHandle,
     window: tauri::Window,
     state: State<AppState>,
@@ -1155,8 +1207,16 @@ pub fn history_list(window: tauri::Window, state: State<AppState>) -> Result<His
     History::open(&p)?.list_for_display(&p, &session.working)
 }
 
-#[tauri::command(async)]
-pub fn history_snapshot(
+#[tauri::command]
+pub async fn history_snapshot(
+    app: AppHandle,
+    window: tauri::Window,
+    label: String,
+) -> Result<String> {
+    blocking(move || history_snapshot_blocking(window, app.state(), label)).await
+}
+
+fn history_snapshot_blocking(
     window: tauri::Window,
     state: State<AppState>,
     label: String,
@@ -1237,8 +1297,16 @@ pub fn history_file_diff(
     h.file_diff(old, new, &path)
 }
 
-#[tauri::command(async)]
-pub fn history_restore(
+#[tauri::command]
+pub async fn history_restore(
+    app: AppHandle,
+    window: tauri::Window,
+    version: String,
+) -> Result<String> {
+    blocking(move || history_restore_blocking(window, app.state(), version)).await
+}
+
+fn history_restore_blocking(
     window: tauri::Window,
     state: State<AppState>,
     version: String,
@@ -1280,8 +1348,31 @@ pub fn packages_info(window: tauri::Window, state: State<AppState>) -> Result<Pa
     })
 }
 
-#[tauri::command(async)]
-pub fn bundle_export(
+#[tauri::command]
+pub async fn bundle_export(
+    app: AppHandle,
+    window: tauri::Window,
+    dest: String,
+    note: String,
+    include_pdf: bool,
+    include_packages: bool,
+    include_comments: bool,
+) -> Result<Manifest> {
+    blocking(move || {
+        bundle_export_blocking(
+            window,
+            app.state(),
+            dest,
+            note,
+            include_pdf,
+            include_packages,
+            include_comments,
+        )
+    })
+    .await
+}
+
+fn bundle_export_blocking(
     window: tauri::Window,
     state: State<AppState>,
     dest: String,
@@ -1402,8 +1493,12 @@ pub fn bundle_inspect(
 }
 
 /// Bring a bundle into the open project for review. Returns the bundle id.
-#[tauri::command(async)]
-pub fn bundle_import(
+#[tauri::command]
+pub async fn bundle_import(app: AppHandle, window: tauri::Window, path: String) -> Result<String> {
+    blocking(move || bundle_import_blocking(window, app.state(), path)).await
+}
+
+fn bundle_import_blocking(
     window: tauri::Window,
     state: State<AppState>,
     path: String,
@@ -1416,8 +1511,18 @@ pub fn bundle_import(
     Ok(imported?.bundle_id)
 }
 
-#[tauri::command(async)]
-pub fn bundle_import_new(
+#[tauri::command]
+pub async fn bundle_import_new(
+    app: AppHandle,
+    window: tauri::Window,
+    path: String,
+    parent_dir: String,
+) -> Result<OpenedProject> {
+    blocking(move || bundle_import_new_blocking(app.clone(), window, app.state(), path, parent_dir))
+        .await
+}
+
+fn bundle_import_new_blocking(
     app: AppHandle,
     window: tauri::Window,
     state: State<AppState>,
@@ -1490,8 +1595,16 @@ pub fn review_edit(
     review::get_with(&p, &h, &author(&state)?, &bundle_id, &session.reviews)
 }
 
-#[tauri::command(async)]
-pub fn review_finish(
+#[tauri::command]
+pub async fn review_finish(
+    app: AppHandle,
+    window: tauri::Window,
+    bundle_id: String,
+) -> Result<String> {
+    blocking(move || review_finish_blocking(window, app.state(), bundle_id)).await
+}
+
+fn review_finish_blocking(
     window: tauri::Window,
     state: State<AppState>,
     bundle_id: String,
