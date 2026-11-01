@@ -179,7 +179,7 @@ pub fn export(
     if let Some(keep_if) = extras.keep_if {
         keep_if()?;
     }
-    tmp.persist(dest).map_err(|e| Error::Io(e.error))?;
+    crate::project::persist_retrying(tmp, dest)?;
     Ok(manifest)
 }
 

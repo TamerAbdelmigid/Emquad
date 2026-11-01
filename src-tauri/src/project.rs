@@ -169,19 +169,43 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     tmp.write_all(bytes)?;
     tmp.flush()?;
-    // On Windows the destination can be held open for a moment by another reader (a virus
-    // scanner, a file watcher), which makes the replace fail. A short retry rides that out.
+    persist_retrying(tmp, path)
+}
+
+/// Put a finished temporary file in place of `dest`. On Windows the destination can be held
+/// open for a moment by another reader (a virus scanner, a file watcher, a preview), which makes
+/// the replace fail; a short retry rides that out.
+pub fn persist_retrying<T: Persist>(mut tmp: T, dest: &Path) -> Result<()> {
     let mut attempts = 0;
     loop {
-        match tmp.persist(path) {
-            Ok(_) => return Ok(()),
-            Err(e) if attempts < 20 && e.error.kind() == std::io::ErrorKind::PermissionDenied => {
+        match tmp.persist_at(dest) {
+            Ok(()) => return Ok(()),
+            Err((error, back))
+                if attempts < 20 && error.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
                 attempts += 1;
-                tmp = e.file;
+                tmp = back;
                 std::thread::sleep(std::time::Duration::from_millis(15));
             }
-            Err(e) => return Err(Error::Io(e.error)),
+            Err((error, _)) => return Err(Error::Io(error)),
         }
+    }
+}
+
+/// A temporary file that can be put in place, given back when that fails.
+pub trait Persist: Sized {
+    fn persist_at(self, dest: &Path) -> std::result::Result<(), (std::io::Error, Self)>;
+}
+
+impl Persist for tempfile::NamedTempFile {
+    fn persist_at(self, dest: &Path) -> std::result::Result<(), (std::io::Error, Self)> {
+        self.persist(dest).map(drop).map_err(|e| (e.error, e.file))
+    }
+}
+
+impl Persist for tempfile::TempPath {
+    fn persist_at(self, dest: &Path) -> std::result::Result<(), (std::io::Error, Self)> {
+        self.persist(dest).map_err(|e| (e.error, e.path))
     }
 }
 
@@ -1043,6 +1067,30 @@ mod tests {
             .unwrap();
         let many = p.search("x", true).unwrap();
         assert!(many.truncated && many.hits.len() == MAX_SEARCH_HITS);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_file_put_in_place_waits_out_another_program_holding_the_old_one() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out.pdf");
+        fs::write(&dest, b"old").unwrap();
+        // Held open as a virus scanner would hold it: readable, but not to be replaced.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&dest)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(held);
+        });
+        let mut new = tempfile::NamedTempFile::new_in(tmp.path()).unwrap();
+        new.write_all(b"new").unwrap();
+        persist_retrying(new, &dest).unwrap();
+        release.join().unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
     }
 
     #[test]

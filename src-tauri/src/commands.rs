@@ -1059,7 +1059,7 @@ pub fn pdf_save(window: tauri::Window, state: State<AppState>, dest: String) -> 
         .ok_or_else(|| Error::app("bad_path", "The PDF has no folder to go in"))?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     std::io::copy(&mut fs::File::open(&pdf)?, &mut tmp)?;
-    tmp.persist(dest).map_err(|e| Error::Io(e.error))?;
+    crate::project::persist_retrying(tmp, dest)?;
     Ok(())
 }
 
