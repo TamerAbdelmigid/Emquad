@@ -11,6 +11,7 @@ Typing keeps up in long documents in the page view.
 - Typing inside bold or italic text, a heading's title or a table cell, and pressing Enter in a paragraph, no longer redraw the whole document at each key; in a long thesis these keys could lag. What changed is drawn again as soon as typing pauses, as plain typing already was.
 - The spelling check reads the document in about a third of the time, so the pause after typing is shorter.
 - The ribbon and the rest of the window are no longer drawn again at every keystroke and cursor move, only when what they show changes.
+- The check of the app window no longer fails at the page breaks when the first one falls just past what the editor has drawn on screen.
 
 ## 0.20.1 - 2026-10-30
 
