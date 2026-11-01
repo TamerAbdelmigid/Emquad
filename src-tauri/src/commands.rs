@@ -64,6 +64,8 @@ pub struct Session {
     /// The source/PDF map of the last compile, read once rather than at every lookup, with the
     /// file it was read from, its size and its time of change.
     pub synctex: Mutex<Option<(SyncTexStamp, Arc<SyncTex>)>>,
+    /// The `\graphicspath` folders, read again only when a `.tex` file has changed.
+    pub graphics_paths: crate::project::GraphicsPaths,
 }
 
 type SyncTexStamp = (PathBuf, u64, Option<std::time::SystemTime>);
@@ -1025,7 +1027,7 @@ pub fn project_image(
     let session = state.session(window.label());
     let p = current(&session)?;
     let found = p
-        .find_image(&path)?
+        .find_image_in(&path, &session.graphics_paths.get(&p))?
         .ok_or_else(|| Error::app("no_image", format!("There is no picture called {path}")))?;
     Ok(tauri::ipc::Response::new(fs::read(found)?))
 }

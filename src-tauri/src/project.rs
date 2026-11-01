@@ -5,7 +5,33 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::SystemTime;
 use ts_rs::TS;
+
+/// Each `.tex` file of a project with its size and time of change: when none of these has
+/// changed, neither has anything read from the files.
+type TexStamp = (PathBuf, Vec<(String, u64, Option<SystemTime>)>);
+
+/// The `\graphicspath` folders of the open project, read again only when a `.tex` file has
+/// changed: a page with many pictures asks for them once for each.
+#[derive(Default)]
+pub struct GraphicsPaths(Mutex<Option<(TexStamp, Arc<Vec<String>>)>>);
+
+impl GraphicsPaths {
+    pub fn get(&self, project: &Project) -> Arc<Vec<String>> {
+        let stamp = (project.root.clone(), project.tex_stamp());
+        let mut cached = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((was, folders)) = &*cached
+            && *was == stamp
+        {
+            return folders.clone();
+        }
+        let folders = Arc::new(project.graphics_paths());
+        *cached = Some((stamp, folders.clone()));
+        folders
+    }
+}
 
 pub const DATA_DIR: &str = ".emquad";
 pub const FORMAT_VERSION: u32 = 1;
@@ -271,12 +297,17 @@ impl Project {
     /// The picture file a document means by `name`: the file itself, or the first that exists
     /// with one of the extensions LaTeX would try. Pictures over 30 MB are not offered.
     pub fn find_image(&self, name: &str) -> Result<Option<PathBuf>> {
+        self.find_image_in(name, &self.graphics_paths())
+    }
+
+    /// The same, with the `\graphicspath` folders already read.
+    pub fn find_image_in(&self, name: &str, graphics_paths: &[String]) -> Result<Option<PathBuf>> {
         const EXTENSIONS: [&str; 5] = ["", ".pdf", ".png", ".jpg", ".jpeg"];
         const SHOWN: [&str; 6] = ["pdf", "png", "jpg", "jpeg", "gif", "webp"];
         // Where LaTeX looks: as written, then in each folder named by \graphicspath. A folder
         // outside the project is not looked in.
         let mut folders = vec![String::new()];
-        folders.extend(self.graphics_paths());
+        folders.extend(graphics_paths.iter().cloned());
         for (folder, extension) in folders
             .iter()
             .flat_map(|f| EXTENSIONS.iter().map(move |e| (f, e)))
@@ -297,8 +328,12 @@ impl Project {
 
     /// The folders named by `\graphicspath` in the project's `.tex` files, each ending in `/`.
     pub fn graphics_paths(&self) -> Vec<String> {
-        let all = regex::Regex::new(r"\\graphicspath\s*\{((?:\s*\{[^{}]*\})+)\s*\}").unwrap();
-        let one = regex::Regex::new(r"\{([^{}]*)\}").unwrap();
+        static ALL: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(r"\\graphicspath\s*\{((?:\s*\{[^{}]*\})+)\s*\}").unwrap()
+        });
+        static ONE: LazyLock<regex::Regex> =
+            LazyLock::new(|| regex::Regex::new(r"\{([^{}]*)\}").unwrap());
+        let (all, one) = (&*ALL, &*ONE);
         let mut out = Vec::new();
         for (rel, path) in self.walk_files().unwrap_or_default() {
             if !rel.ends_with(".tex") {
@@ -481,6 +516,20 @@ impl Project {
 
     /// What the user's files are now, by path, size and time of last change: two that differ
     /// mean that some file was written, added or removed in between.
+    /// Each `.tex` file with its size and time of change, in the order they are found.
+    fn tex_stamp(&self) -> Vec<(String, u64, Option<SystemTime>)> {
+        self.walk_files()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(rel, _)| rel.ends_with(".tex"))
+            .map(|(rel, abs)| {
+                let meta = fs::metadata(&abs).ok();
+                let len = meta.as_ref().map_or(0, |m| m.len());
+                (rel, len, meta.and_then(|m| m.modified().ok()))
+            })
+            .collect()
+    }
+
     pub fn fingerprint(&self) -> Result<Vec<(String, u64, Option<std::time::SystemTime>)>> {
         self.walk_files()?
             .into_iter()
@@ -1014,6 +1063,28 @@ mod tests {
             Some(p.root.join("img").join("plot.png"))
         );
         assert!(p.find_image("outside").unwrap().is_none());
+    }
+
+    #[test]
+    fn graphicspath_folders_are_read_again_only_when_a_tex_file_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = Project::create(&tmp.path().join("p"), "p", "article").unwrap();
+        let cache = GraphicsPaths::default();
+        p.write_file("main.tex", "\\graphicspath{{img/}}\n")
+            .unwrap();
+        let first = cache.get(&p);
+        assert_eq!(*first, ["img/"]);
+        // Nothing changed: the same reading, not a new one.
+        assert!(Arc::ptr_eq(&first, &cache.get(&p)));
+        // A picture added changes no .tex file.
+        fs::write(p.root.join("plot.png"), b"png").unwrap();
+        assert!(Arc::ptr_eq(&first, &cache.get(&p)));
+        p.write_file("main.tex", "\\graphicspath{{img/}{figures/}}\n")
+            .unwrap();
+        assert_eq!(*cache.get(&p), ["img/", "figures/"]);
+        p.write_file("chapter.tex", "\\graphicspath{{more/}}\n")
+            .unwrap();
+        assert_eq!(cache.get(&p).len(), 3);
     }
 
     #[test]
