@@ -121,17 +121,25 @@ pub enum NoLatexmk {
     NeedsPerl,
 }
 
-/// The latexmk in `dirs` that can run. MiKTeX's latexmk.exe runs the latexmk Perl script with
-/// a Perl found on PATH, and stops at once without one; TeX Live brings its own Perl.
+/// The first latexmk in `dirs` that can run. MiKTeX's latexmk.exe runs the latexmk Perl script
+/// with a Perl found on PATH, and stops at once without one; TeX Live's brings its own Perl, so
+/// one later on PATH is taken over MiKTeX's that cannot run.
 fn latexmk_in(dirs: &[PathBuf]) -> std::result::Result<PathBuf, NoLatexmk> {
-    let exe = find_in("latexmk", dirs).ok_or(NoLatexmk::Missing)?;
-    let miktex = exe
-        .parent()
-        .is_some_and(|d| d.join(exe_name("initexmf")).is_file());
-    if miktex && find_in("perl", dirs).is_none() {
-        return Err(NoLatexmk::NeedsPerl);
+    let perl = find_in("perl", dirs).is_some();
+    let mut why = NoLatexmk::Missing;
+    for exe in dirs.iter().map(|d| d.join(exe_name("latexmk"))) {
+        if !exe.is_file() {
+            continue;
+        }
+        let miktex = exe
+            .parent()
+            .is_some_and(|d| d.join(exe_name("initexmf")).is_file());
+        if !miktex || perl {
+            return Ok(exe);
+        }
+        why = NoLatexmk::NeedsPerl;
     }
-    Ok(exe)
+    Err(why)
 }
 
 /// The system latexmk that can run, found on PATH.
@@ -161,10 +169,12 @@ pub fn pick_engine(preference: &str, sidecar_dirs: &[PathBuf]) -> Result<Box<dyn
             "This project is set to use latexmk, but none was found on this computer. Install a TeX distribution or choose another compiler in Settings.",
         )),
         ("latexmk", Err(NoLatexmk::NeedsPerl)) => Err(missing(
-            "This project is set to use latexmk, which MiKTeX runs with Perl, and Perl was not found on this computer. Install Perl, for example Strawberry Perl, or choose another compiler in Settings.",
+            "This project is set to use latexmk, which MiKTeX runs with Perl, and Perl was not found on this computer. Install Perl, for example Strawberry Perl, then restart Emquad; or choose another compiler in Settings.",
         )),
-        (_, latexmk) => tectonic().or(latexmk.ok()).ok_or_else(|| {
-            missing("No LaTeX compiler was found. Emquad's bundled compiler is missing and there is no latexmk on this computer that can run.")
+        (_, Ok(engine)) => Ok(tectonic().unwrap_or(engine)),
+        (_, Err(why)) => tectonic().ok_or_else(|| match why {
+            NoLatexmk::NeedsPerl => missing("No LaTeX compiler can run. Emquad's bundled compiler is missing, and MiKTeX's latexmk needs Perl, which was not found on this computer. Reinstall Emquad, or install Perl, for example Strawberry Perl, then restart Emquad."),
+            NoLatexmk::Missing => missing("No LaTeX compiler was found. Emquad's bundled compiler is missing and there is no latexmk on this computer."),
         }),
     }
 }
@@ -548,6 +558,17 @@ mod tests {
         assert_eq!(
             latexmk_in(&with_perl),
             Ok(miktex.path().join(exe_name("latexmk")))
+        );
+    }
+
+    #[test]
+    fn a_later_latexmk_that_can_run_is_taken_over_miktex_s_without_perl() {
+        let miktex = programs(&["latexmk", "initexmf"]);
+        let tex_live = programs(&["latexmk", "runscript"]);
+        let both = [miktex.path().to_path_buf(), tex_live.path().to_path_buf()];
+        assert_eq!(
+            latexmk_in(&both),
+            Ok(tex_live.path().join(exe_name("latexmk")))
         );
     }
 

@@ -218,7 +218,7 @@ trait Engine {
 ```
 
 - **`TectonicEngine`** (default) runs the sidecar against the main file with output directed to `.emquad/build/`, SyncTeX enabled, and logs kept.
-- **`LatexmkEngine`** (later) is offered only when `latexmk` is found on the system and can run, and runs it with SyncTeX, non-stop interaction and file-line-error output. MiKTeX's `latexmk.exe` (one with `initexmf.exe` beside it) runs the latexmk Perl script with a Perl found on PATH, so without a `perl.exe` on PATH it is not offered, and Settings says it needs Perl; TeX Live's brings its own Perl.
+- **`LatexmkEngine`** (later) is offered only when `latexmk` is found on the system and can run, and runs it with SyncTeX, non-stop interaction and file-line-error output. MiKTeX's `latexmk.exe` (one with `initexmf.exe` beside it) runs the latexmk Perl script with a Perl found on PATH, so without a `perl.exe` on PATH it cannot run. TeX Live's brings its own Perl. The first latexmk on PATH that can run is used, so a TeX Live latexmk later on PATH is taken over MiKTeX's without Perl; when none can run and one was MiKTeX's, latexmk is not offered and Settings says it needs Perl.
 
 Behaviour:
 
