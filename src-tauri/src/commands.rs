@@ -70,6 +70,8 @@ pub struct Session {
     pub bibs: index::BibCache,
     /// What each working file was last stored as, for showing History without reading every file.
     pub working: crate::history::WorkingCache,
+    /// The review being decided in the window, planned once rather than at every decision.
+    pub reviews: review::ReviewPlans,
 }
 
 type SyncTexStamp = (PathBuf, u64, Option<std::time::SystemTime>);
@@ -1444,7 +1446,13 @@ pub fn review_get(
 ) -> Result<Review> {
     let session = state.session(window.label());
     let p = current(&session)?;
-    review::get(&p, &History::open(&p)?, &author(&state)?, &bundle_id)
+    review::get_with(
+        &p,
+        &History::open(&p)?,
+        &author(&state)?,
+        &bundle_id,
+        &session.reviews,
+    )
 }
 
 #[tauri::command(async)]
@@ -1458,7 +1466,13 @@ pub fn review_decide(
     let session = state.session(window.label());
     let p = current(&session)?;
     review::decide(&p, &bundle_id, &item_id, decision)?;
-    review::get(&p, &History::open(&p)?, &author(&state)?, &bundle_id)
+    review::get_with(
+        &p,
+        &History::open(&p)?,
+        &author(&state)?,
+        &bundle_id,
+        &session.reviews,
+    )
 }
 
 #[tauri::command(async)]
@@ -1472,8 +1486,8 @@ pub fn review_edit(
     let session = state.session(window.label());
     let p = current(&session)?;
     let h = History::open(&p)?;
-    review::edit(&p, &h, &bundle_id, &item_id, &text)?;
-    review::get(&p, &h, &author(&state)?, &bundle_id)
+    review::edit_with(&p, &h, &bundle_id, &item_id, &text, &session.reviews)?;
+    review::get_with(&p, &h, &author(&state)?, &bundle_id, &session.reviews)
 }
 
 #[tauri::command(async)]
@@ -1484,7 +1498,14 @@ pub fn review_finish(
 ) -> Result<String> {
     let session = state.session(window.label());
     let p = current(&session)?;
-    Ok(review::finish(&p, &History::open(&p)?, &author(&state)?, &bundle_id)?.to_string())
+    Ok(review::finish_with(
+        &p,
+        &History::open(&p)?,
+        &author(&state)?,
+        &bundle_id,
+        &session.reviews,
+    )?
+    .to_string())
 }
 
 #[tauri::command(async)]
