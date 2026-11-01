@@ -544,6 +544,24 @@ function build(state: EditorState): Drawn {
 /** What, typed or taken away, can change how the LaTeX around it reads. */
 const MEANINGFUL = /[\\{}$%&[\]\n]/;
 
+/** Whether the line `at` is on has a style of its own, such as centred, which a new line split from it would not get. */
+function styledLine(deco: DecorationSet, state: EditorState, at: number): boolean {
+  let from = state.doc.lineAt(at).from;
+  for (let n = 0; n < 50; n++) {
+    let styled = false;
+    let joined = -1;
+    deco.between(Math.max(0, from - 1), from, (f, t, d) => {
+      if (f === from && t === from && d.spec.class) styled = true;
+      // A line just after a hidden whole line has its style where that line starts, as build puts it.
+      else if (t === from && f < t && d.point && !d.spec.class && state.sliceDoc(t - 1, t) === "\n") joined = f;
+    });
+    if (styled) return true;
+    if (joined < 0) return false;
+    from = joined;
+  }
+  return false;
+}
+
 /**
  * The drawing moved along by typing, to be drawn again once typing pauses; or null when the
  * typing reaches something drawn, which must then be drawn again at once. Plain words typed
@@ -556,6 +574,7 @@ function movedAlong(value: Drawn, tr: Transaction): Drawn | null {
   const tables = new Set<number>();
   tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
     if (redraw) return;
+    if (inserted.toString().includes("\n") && styledLine(value.deco, start, fromA)) return void (redraw = true);
     // Letters just after a command's name, or taken from it, make it another command.
     const plain = !MEANINGFUL.test(inserted.toString()) && !MEANINGFUL.test(start.sliceDoc(fromA, toA)) && !/\\[A-Za-z@]*$/.test(start.sliceDoc(Math.max(0, fromA - 40), fromA));
     value.deco.between(fromA, toA, (from, to, d) => {
@@ -620,9 +639,12 @@ const drawing = StateField.define<Drawn>({
       // typing pauses: drawing a long document takes longer than a keystroke should. A change
       // that reaches anything drawn, or one made other than by typing, is drawn at once. Enter,
       // a line break or two, is typing too.
-      let blank = true;
-      tr.changes.iterChanges((_fa, _ta, _fb, _tb, inserted) => void (blank &&= !/\S/.test(inserted.toString())));
-      const enter = blank && tr.annotation(Transaction.userEvent) === "input";
+      let [blank, breaks] = [true, false];
+      tr.changes.iterChanges((_fa, _ta, _fb, _tb, inserted) => {
+        blank &&= !/\S/.test(inserted.toString());
+        breaks ||= inserted.toString().includes("\n");
+      });
+      const enter = blank && breaks && tr.annotation(Transaction.userEvent) === "input";
       const typing = enter || tr.isUserEvent("input.type") || tr.isUserEvent("delete");
       return (typing && movedAlong(value, tr)) || build(tr.state);
     }

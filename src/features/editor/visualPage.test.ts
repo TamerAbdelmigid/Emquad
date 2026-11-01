@@ -810,6 +810,25 @@ Some \textbf{a \foo b} text.
     expect(notShown(view)).toContain("$x^2$");
   });
 
+  it("draws Enter at once in a paragraph with a style of its own, so the new one has it too", () => {
+    const doc = String.raw`\begin{document}
+\begin{center}
+One centred line of words.
+\end{center}
+\end{document}
+`;
+    const view = editor(doc, doc.indexOf("centred") + 3);
+    expect(pageEnter(view)).toBe(true);
+    expect(drawingStale(view.state)).toBe(false);
+    const after = view.state.doc.line(view.state.doc.lineAt(view.state.selection.main.head).number);
+    const classes: string[] = [];
+    for (const deco of view.state.facet(EditorView.decorations)) {
+      const set = typeof deco === "function" ? deco(view) : deco;
+      set.between(after.from, after.from, (f, t, d) => void (f === t && d.spec.class && classes.push(d.spec.class)));
+    }
+    expect(classes.join(" ")).toContain("center");
+  });
+
   it("redraws only the table typed in, which then holds its new source", () => {
     const view = editor(tableDoc, tableDoc.indexOf("Text") + 2);
     typeAt(view, tableDoc.indexOf("a &") + 1, "bc");
