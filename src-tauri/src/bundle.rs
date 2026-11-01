@@ -16,6 +16,10 @@ use zip::write::SimpleFileOptions;
 
 pub const BUNDLE_FORMAT: u32 = 1;
 const PACK_ENTRY: &str = "history/objects.pack";
+/// Kinds of file that are compressed already, stored in a bundle as they are.
+const COMPRESSED: &[&str] = &[
+    "pdf", "png", "jpg", "jpeg", "gif", "webp", "zip", "gz", "docx", "xlsx", "pptx", "mp4", "mov",
+];
 const COMMENTS_ENTRY: &str = "comments.json";
 const PACKAGES_DIR: &str = "packages";
 /// Ceiling on the total uncompressed size of a bundle.
@@ -149,13 +153,22 @@ pub fn export(
     {
         let mut zip = zip::ZipWriter::new(tmp.as_file_mut());
         let options = SimpleFileOptions::default();
+        // What is compressed already (the history's objects, the PDF, most pictures) is stored
+        // as it is: compressing it again takes seconds for a few bytes.
+        let stored = options.compression_method(zip::CompressionMethod::Stored);
         zip.start_file("manifest.json", options)?;
         zip.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
-        zip.start_file(PACK_ENTRY, options)?;
+        zip.start_file(PACK_ENTRY, stored)?;
         zip.write_all(&pack)?;
         let tree = history.repo.find_commit(head)?.tree_id();
         for (path, blob) in history.files_in(tree)? {
-            zip.start_file(format!("tree/{path}"), options)?;
+            let compressed = path
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| COMPRESSED.contains(&ext.to_ascii_lowercase().as_str()));
+            zip.start_file(
+                format!("tree/{path}"),
+                if compressed { stored } else { options },
+            )?;
             zip.write_all(&history.blob(blob)?)?;
         }
         if has_pdf {
@@ -163,7 +176,7 @@ pub fn export(
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("output.pdf");
-            zip.start_file(format!("output/{name}"), options)?;
+            zip.start_file(format!("output/{name}"), stored)?;
             zip.write_all(&fs::read(&pdf)?)?;
         }
         if let Some(comments) = &extras.comments {
@@ -179,7 +192,7 @@ pub fn export(
     if let Some(keep_if) = extras.keep_if {
         keep_if()?;
     }
-    tmp.persist(dest).map_err(|e| Error::Io(e.error))?;
+    crate::project::persist_retrying(tmp, dest)?;
     Ok(manifest)
 }
 
@@ -564,6 +577,11 @@ mod tests {
             .unwrap();
         a.write_file("empty.tex", "").unwrap();
         fs::write(a.root.join("fig.bin"), [0u8, 200, 13, 10]).unwrap();
+        fs::write(
+            a.root.join("plot.PNG"),
+            [137u8, 80, 78, 71, 13, 10, 26, 10, 0, 1],
+        )
+        .unwrap();
         ha.snapshot(&a, &me, "snapshot", "Draft 1").unwrap();
         a.write_file("main.tex", "second\n").unwrap();
 
@@ -598,6 +616,20 @@ mod tests {
         );
         // The sources are also readable without the app.
         assert!(entries_of(&file).iter().any(|(n, _)| n == "tree/main.tex"));
+        // What is compressed already is stored as it is; text is compressed.
+        let mut zip = open_zip(&file).unwrap();
+        let method = |zip: &mut zip::ZipArchive<fs::File>, name: &str| {
+            zip.by_name(name).unwrap().compression()
+        };
+        assert_eq!(method(&mut zip, PACK_ENTRY), zip::CompressionMethod::Stored);
+        assert_eq!(
+            method(&mut zip, "tree/plot.PNG"),
+            zip::CompressionMethod::Stored
+        );
+        assert_eq!(
+            method(&mut zip, "tree/main.tex"),
+            zip::CompressionMethod::Deflated
+        );
     }
 
     #[test]

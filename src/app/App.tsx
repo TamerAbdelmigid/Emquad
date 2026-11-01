@@ -8,7 +8,7 @@ import { Icon, Mark, Menu } from "../design/ui";
 import { EditorPane, WITH_CHAPTERS } from "../features/editor/EditorPane";
 import { buffers, onFormatNeeds, setHandlers } from "../features/editor/buffers";
 import { INSERT } from "../features/editor/insertions";
-import { type OutlineItem, outline } from "../features/editor/latex";
+import { useOutline } from "./useOutline";
 import { onPastedNeeds, onPastedPicture } from "../features/editor/paste";
 import { onBlockPicture, onEditFormula, onListNeeds, onToggleMarks } from "../features/editor/visual";
 import { lspReceive, setDisplay, stopLsp } from "../features/editor/lsp";
@@ -37,12 +37,14 @@ const historyBackend = {
   cancel: api.reviewCancel,
 };
 
+/** The file text the outline is read from; one function for the life of the app. */
+const readBuffer = (path: string) => buffers.text(path);
+
 export function App() {
   // Everything but where the cursor is and the compile log, which change on every keystroke
   // and every line the compiler writes: the parts that show them read them themselves.
   const s = useStore(useShallow(withoutBusyFields));
   const { set, notify } = s;
-  const [sections, setSections] = useState<OutlineItem[]>([]);
   const [focusFile, setFocusFile] = useState<string | null>(null);
   /** A bundle the app was started with, waiting to be opened. */
   const [startupBundle, setStartupBundle] = useState<string | null>(null);
@@ -89,7 +91,7 @@ export function App() {
     const here = getCurrentWebviewWindow();
     const listen = here.listen.bind(here);
     const off = [
-      listen<string>("compile://log", (e) => logLine(e.payload)),
+      listen<string[]>("compile://log", (e) => logLines(e.payload)),
       listen<string[]>("project://changed", (e) => void act.filesChangedOnDisk(e.payload)),
       listen<string>("app://open-bundle", (e) => setStartupBundle(e.payload)),
       listen<string>("lsp://message", (e) => lspReceive(e.payload)),
@@ -127,17 +129,7 @@ export function App() {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
-  // The outline follows the active buffer; reading it on a timer keeps typing cheap. The app is
-  // drawn again only when the outline itself changes, not whenever the text has.
-  useEffect(() => {
-    const read = () => {
-      const next = outline((s.active && buffers.text(s.active)) || "");
-      setSections((now) => (JSON.stringify(now) === JSON.stringify(next) ? now : next));
-    };
-    read();
-    const timer = window.setInterval(read, 800);
-    return () => window.clearInterval(timer);
-  }, [s.active]);
+  const sections = useOutline(s.active, readBuffer);
 
   // The page view draws the file on screen broken into pages where the last compile broke them.
   useEffect(() => {
@@ -691,8 +683,10 @@ function withoutBusyFields(state: State): Omit<State, "cursor" | "log"> {
 
 /** Lines of the compile log not yet shown: added together once per frame, not one at a time. */
 let pendingLog: string[] = [];
-function logLine(line: string) {
-  if (pendingLog.push(line) > 1) return;
+function logLines(lines: string[]) {
+  const waiting = pendingLog.length > 0;
+  for (const line of lines) pendingLog.push(line);
+  if (waiting || !pendingLog.length) return;
   requestAnimationFrame(() => {
     const lines = pendingLog;
     pendingLog = [];

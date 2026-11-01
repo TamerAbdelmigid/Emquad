@@ -18,7 +18,6 @@ import {
   escapeInserted,
   oneLine,
   escapeTex,
-  escapeTyped,
   expandRect,
   floatLabels,
   hasEdge,
@@ -37,17 +36,21 @@ import {
   setCaption,
   setCell,
   smallestChange,
-  soundCaption,
   splitIntoColumns,
   splitIntoRows,
   splitMerged,
   tableFromCopied,
   tableRemoval,
-  toggleBorders,
   toggleEdge,
   toggleStyle,
   writeTable,
+  hasBorders,
 } from "./tableModel";
+
+/** Every border, or none if there are any now: Borders ▸ All or None, as the tests take turns. */
+const toggleBorders = (t: Table) => setBorders(t, hasBorders(t) ? "none" : "all");
+/** Whether text can be a caption, or a cell, as it stands. */
+const soundCaption = (caption: string, before = "") => cellProblem(caption, before) === null;
 
 const read = (source: string): Table => {
   const parsed = parseTable(source);
@@ -1269,15 +1272,15 @@ describe("rules and merged cells", () => {
 
 describe("text typed into a cell", () => {
   it("has a bare ampersand or percent sign written as the character, and leaves escaped ones alone", () => {
-    expect(escapeTyped("R&D 5%")).toBe("R\\&D 5\\%");
-    expect(escapeTyped("R\\&D 5\\%")).toBe("R\\&D 5\\%");
-    expect(escapeTyped("$x$ \\textbf{b}")).toBe("$x$ \\textbf{b}");
+    expect(escapeInserted("", "R&D 5%")).toBe("R\\&D 5\\%");
+    expect(escapeInserted("", "R\\&D 5\\%")).toBe("R\\&D 5\\%");
+    expect(escapeInserted("", "$x$ \\textbf{b}")).toBe("$x$ \\textbf{b}");
     // Inside braces an ampersand may be part of a matrix or an address, and is left as typed.
-    expect(escapeTyped("$\\pmatrix{a & b}$ & c")).toBe("$\\pmatrix{a & b}$ \\& c");
-    expect(escapeTyped("\\(\\matrix{a & b}\\) & c")).toBe("\\(\\matrix{a & b}\\) \\& c");
-    expect(escapeTyped("\\textbf{R&D}")).toBe("\\textbf{R\\&D}");
-    expect(escapeTyped("$50%$")).toBe("$50\\%$");
-    expect(escapeTyped("ends \\")).toBe("ends \\");
+    expect(escapeInserted("", "$\\pmatrix{a & b}$ & c")).toBe("$\\pmatrix{a & b}$ \\& c");
+    expect(escapeInserted("", "\\(\\matrix{a & b}\\) & c")).toBe("\\(\\matrix{a & b}\\) \\& c");
+    expect(escapeInserted("", "\\textbf{R&D}")).toBe("\\textbf{R\\&D}");
+    expect(escapeInserted("", "$50%$")).toBe("$50\\%$");
+    expect(escapeInserted("", "ends \\")).toBe("ends \\");
   });
 });
 

@@ -26,9 +26,11 @@ import { formulaAt } from "./equation";
 import type { PageChange } from "./trackChanges";
 import { latexPath } from "./latexPath";
 import { type ListEdit, enterInEmptyItem, indentItem, outdentItem, toggleList } from "./lists";
-import { alignmentAt, environments, setAlignment, uncommented } from "./blocks";
+import { alignmentAt, environments, setAlignment } from "./blocks";
+import { uncommented } from "./latexComments";
 import { fromOtherSide } from "./split";
 import type { Need } from "./formatting";
+import { VERBATIM_ENVIRONMENT } from "./mathEnvironments";
 
 
 /** What a double-click on a formula does: the app opens the equation editor on it. */
@@ -793,8 +795,6 @@ function pageDeleteBy(view: EditorView, side: -1 | 1): boolean {
 export const pageBackspace = (view: EditorView) => pageDeleteBy(view, -1);
 export const pageDelete = (view: EditorView) => pageDeleteBy(view, 1);
 
-/** Environments whose text is taken as it is written, where Enter is a plain line break. */
-const LITERAL = /^(?:verbatim|Verbatim|BVerbatim|lstlisting|minted|alltt|comment)\*?$/;
 
 /** Whether `before`, text on a line up to the cursor, leaves a brace open. */
 function braceOpen(before: string): boolean {
@@ -836,7 +836,7 @@ export function pageEnter(view: EditorView): boolean {
     return false;
   }
   // Inside a command's argument, or in text taken as written, a blank line would end it early.
-  if (braceOpen(line.text.slice(0, at - line.from)) || latexPath(state.doc.toString(), at).some((p) => LITERAL.test(p))) return false;
+  if (braceOpen(line.text.slice(0, at - line.from)) || latexPath(state.doc.toString(), at).some((p) => VERBATIM_ENVIRONMENT.test(p))) return false;
   // Enter on an empty item ends the list, as in a word processor.
   const ended = enterInEmptyItem(state.doc.toString(), at);
   if (ended) return applyListEdit(view, ended);

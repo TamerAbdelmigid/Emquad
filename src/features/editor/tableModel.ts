@@ -5,6 +5,8 @@
 // Only tables that can be written back without loss are read. Anything else (a column type or
 // a rule this module does not model, a comment inside a cell, verbatim text) is reported as not
 // editable, so the editor shows it read-only and never rewrites it.
+import { COMMENT_START } from "./latexComments";
+import { TEXT_IN_MATH, VERBATIM_ENVIRONMENT, VERBATIM_NAMES } from "./mathEnvironments";
 
 export type Align = "l" | "c" | "r";
 
@@ -141,7 +143,7 @@ const UNKNOWN = new Set([
   "diagbox", "nopagebreak", "pagebreak", "captionof", "mintinline", "path", "nolinkurl", "crcr", "caption", "label",
 ]);
 /** Environments whose text is not LaTeX, which a cell cannot be laid out around. */
-const VERBATIM_ENVS = /^(?:verbatim\*?|Verbatim|lstlisting|minted|comment|filecontents\*?)$/;
+const VERBATIM_BEGIN = new RegExp(String.raw`^\\begin\{(${VERBATIM_NAMES})\}`);
 /** The commands for rules and the space between rows that this module reads. */
 const RULES = new Set(["hline", "cline", "toprule", "midrule", "bottomrule", "cmidrule", "addlinespace"]);
 /** Any other command that draws a rule between rows, whatever package it comes from. */
@@ -383,7 +385,7 @@ function readTable(source: string, withRanges = false): Parsed | Read {
           // An environment inside a cell is taken whole, its own & and \\ included.
           const env = /^\{([^{}]*)\}/.exec(body.slice(i + 6));
           if (!env) return no("An environment inside it is not written in a way that can be followed");
-          if (VERBATIM_ENVS.test(env[1])) return no("It has verbatim text inside it");
+          if (VERBATIM_ENVIRONMENT.test(env[1])) return no("It has verbatim text inside it");
           const end = endOf(body, i, env[1]);
           if (end < 0) return no("An environment inside it is not finished");
           add(body.slice(i, end), i);
@@ -991,16 +993,6 @@ export function setAlign(table: Table, block: Rect, align: Align): Table {
 
 export const hasBorders = (t: Table) => t.vrules.some(Boolean) || t.hrules.some((r) => r.kind !== "none");
 
-/** Draw every border, or none if there are any now. */
-export function toggleBorders(table: Table): Table {
-  const t = copy(table);
-  const on = !hasBorders(t);
-  t.vrules = t.vrules.map(() => on);
-  t.hrules = t.hrules.map((rule): Rule => ({ kind: on ? "hline" : "none", ...extrasOf(rule) }));
-  // A hand-written description keeps its alignment and takes the table's new bars.
-  return fixRules(respec(t));
-}
-
 /**
  * Give cells with a description of their own the bars the table now has beside them: every
  * such cell, or only those on vertical boundary `only`.
@@ -1292,7 +1284,7 @@ export function pasteCells(table: Table, r: number, c: number, texts: string[][]
 }
 
 /** Spaces, line ends and comments: what may stand between a box's braces and what is in it. */
-const GAP = String.raw`(?:\s|(?<!\\)%[^\n]*(?:\n|$))*`;
+const GAP = String.raw`(?:\s|${COMMENT_START}[^\n]*(?:\n|$))*`;
 const ARG = String.raw`\{[^{}]*\}${GAP}`;
 const OPT = String.raw`\[[^\]]*\]${GAP}`;
 /** A box command, with exactly the arguments it takes, whose last brace opens just before the end. */
@@ -1493,7 +1485,7 @@ function uncommented(text: string): { clean: string; sure: boolean } {
     } else if (ch !== "\\") i++;
     else {
       const rest = text.slice(i, i + 40);
-      const env = /^\\begin\{(verbatim\*?|Verbatim|lstlisting|minted|comment|filecontents\*?)\}/.exec(rest);
+      const env = VERBATIM_BEGIN.exec(rest);
       const inline = /^\\(?:verb|lstinline|mintinline|Verb|path|nolinkurl)\*?(?![a-zA-Z@])/.exec(rest);
       const address = /^\\(?:url|href|hyperref|nolinkurl|path)[ \t]*\{/.exec(rest);
       if (address) {
@@ -1954,29 +1946,6 @@ export function smallestChange(before: string, after: string, offset = 0): Chang
 // ---------- text going into cells ----------
 
 /**
- * A bare & or % typed in a cell means the character, so it is written the way LaTeX prints
- * it. Inside mathematics an & is left alone: there it separates the columns of a matrix.
- */
-export function escapeTyped(value: string): string {
-  let out = "";
-  let math = false;
-  for (let i = 0; i < value.length; i++) {
-    const ch = value[i];
-    if (ch === "\\") {
-      const next = value[i + 1] ?? "";
-      if (next === "(" || next === "[") math = true;
-      if (next === ")" || next === "]") math = false;
-      out += ch + next;
-      i++;
-      continue;
-    }
-    if (ch === "$") math = !math;
-    out += ch === "%" || (ch === "&" && !math) ? `\\${ch}` : ch;
-  }
-  return out;
-}
-
-/**
  * Commands with an argument that is text to be read, not a name, a number or a formula, and
  * which of their braced arguments that is. It is always their last.
  */
@@ -2111,7 +2080,6 @@ function withoutLiterals(text: string, literal: Uint8Array): string {
 }
 
 /** Commands whose argument is text again, inside a formula. */
-const TEXT_IN_MATH = /^(?:text|textrm|textit|textbf|textsf|texttt|textnormal|textup|mbox|hbox|intertext|emph)$/;
 
 /**
  * For each place in `text` (one more than it has characters), what it stands in: 0 for text,
@@ -2264,11 +2232,6 @@ function looseBreaks(written: string): number {
     else if (ch === "}") groups.pop();
   }
   return count;
-}
-
-/** Whether text can be a caption, or a cell, as it stands (see `cellProblem`). */
-export function soundCaption(caption: string, before = ""): boolean {
-  return cellProblem(caption, before) === null;
 }
 
 /**

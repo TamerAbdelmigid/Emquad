@@ -25,6 +25,7 @@ import { loadSpelling } from "../features/editor/spell";
 import { type Comment, type OpenedProject, WORKING, api, errorOf } from "../ipc/api";
 import { confirm, prompt, store } from "../state/store";
 import { coalesced } from "./coalesced";
+import { withoutComments } from "../features/editor/latexComments";
 
 /** Run an action and show any failure to the user instead of losing it. */
 export async function guard<T>(work: () => Promise<T>): Promise<T | undefined> {
@@ -261,7 +262,7 @@ export async function cite(keys: string[]) {
   buffers.insertInline(() => ({ before: `\\${command}{${keys.join(",")}}`, after: "" }));
   // A citation shows only where the document prints a list of references.
   const text = await mainText();
-  if (!/\\(bibliography|printbibliography)\b/.test(text.replace(/(?<!\\)%[^\n]*/g, ""))) {
+  if (!/\\(bibliography|printbibliography)\b/.test(withoutComments(text))) {
     store().notify("Cited. The document has no list of references yet: add one where it should go with Insert ▸ Bibliography.");
   }
 }

@@ -2,15 +2,11 @@
 // in, the environments around it and the commands whose argument it is in, outermost first. A
 // word processor's user learns the structure of LaTeX by watching it. Pure.
 import { closingBrace, documentStart } from "./visualModel";
+import { uncommented } from "./latexComments";
 
 const HEADING = /\\(part|chapter|section|subsection|subsubsection)\*?\s*(?:\[[^\]]*\])?\s*\{([^{}\n]*)\}/g;
 const ENV = /\\(begin|end)\{([^}]+)\}/g;
 const LONG = 24;
-
-/** The text with comments blanked out, every offset kept. */
-function uncommented(text: string): string {
-  return text.replace(/(?<!\\)%[^\n]*/g, (c) => " ".repeat(c.length));
-}
 
 export function latexPath(text: string, pos: number): string[] {
   const begin = documentStart(text);

@@ -9,6 +9,7 @@ use git2::Oid;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::sync::{Arc, Mutex, OnceLock};
 use ts_rs::TS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -322,7 +323,47 @@ fn open_session(
     Ok(session)
 }
 
-fn planned(history: &History, session: &Session) -> Result<Vec<(String, Triple, Plan)>> {
+/// What a review shows and merges, worked out from its three versions. Versions never change,
+/// so it is kept for them: a review asks for it again at every decision.
+struct Planned {
+    /// The common ancestor, ours and theirs it was worked out from.
+    from: (String, String, String),
+    files: Vec<(String, Triple, Plan)>,
+    /// The items as shown before any decision, made the first time they are asked for.
+    items: OnceLock<Vec<ReviewItem>>,
+}
+
+/// The review a window planned last, kept while it is being decided.
+#[derive(Default)]
+pub struct ReviewPlans(Mutex<Option<Arc<Planned>>>);
+
+impl ReviewPlans {
+    /// Let go of the plan, and the files it holds, once its review is finished or cancelled.
+    pub fn forget(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+fn planned(history: &History, session: &Session, plans: &ReviewPlans) -> Result<Arc<Planned>> {
+    let from = (
+        session.base.clone(),
+        session.ours.clone(),
+        session.theirs.clone(),
+    );
+    let mut last = plans.0.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(planned) = last.as_ref().filter(|p| p.from == from) {
+        return Ok(planned.clone());
+    }
+    let planned = Arc::new(Planned {
+        from,
+        files: plan_files(history, session)?,
+        items: OnceLock::new(),
+    });
+    *last = Some(planned.clone());
+    Ok(planned)
+}
+
+fn plan_files(history: &History, session: &Session) -> Result<Vec<(String, Triple, Plan)>> {
     let files = |id: &str| -> Result<BTreeMap<String, Oid>> {
         history.files_in(history.repo.find_commit(Oid::from_str(id)?)?.tree_id())
     };
@@ -355,16 +396,34 @@ fn planned(history: &History, session: &Session) -> Result<Vec<(String, Triple, 
 }
 
 pub fn get(project: &Project, history: &History, me: &Author, bundle_id: &str) -> Result<Review> {
+    get_with(project, history, me, bundle_id, &ReviewPlans::default())
+}
+
+/// The same, with the review's plan kept in `plans` for the next call.
+pub fn get_with(
+    project: &Project,
+    history: &History,
+    me: &Author,
+    bundle_id: &str,
+    plans: &ReviewPlans,
+) -> Result<Review> {
     let session = open_session(project, history, me, bundle_id)?;
     let theirs = Oid::from_str(&session.theirs)?;
     let from = their_name(history, theirs)?;
+    let planned = planned(history, &session, plans)?;
+    let shown = planned.items.get_or_init(|| {
+        planned
+            .files
+            .iter()
+            .flat_map(|(path, triple, plan)| items(path, triple, plan, &from))
+            .collect()
+    });
     let mut all = Vec::new();
-    for (path, triple, plan) in planned(history, &session)? {
-        for mut item in items(&path, &triple, &plan, &from) {
-            item.decision = session.decisions.get(&item.id).copied();
-            item.custom = session.custom.get(&item.id).cloned();
-            all.push(item);
-        }
+    for item in shown {
+        let mut item = item.clone();
+        item.decision = session.decisions.get(&item.id).copied();
+        item.custom = session.custom.get(&item.id).cloned();
+        all.push(item);
     }
     let unresolved = all
         .iter()
@@ -407,6 +466,25 @@ pub fn edit(
     item_id: &str,
     text: &str,
 ) -> Result<()> {
+    edit_with(
+        project,
+        history,
+        bundle_id,
+        item_id,
+        text,
+        &ReviewPlans::default(),
+    )
+}
+
+/// The same, with the review's plan kept in `plans`.
+pub fn edit_with(
+    project: &Project,
+    history: &History,
+    bundle_id: &str,
+    item_id: &str,
+    text: &str,
+    plans: &ReviewPlans,
+) -> Result<()> {
     let mut session = load(project, bundle_id)?.ok_or_else(|| {
         Error::app(
             "not_found",
@@ -414,7 +492,8 @@ pub fn edit(
         )
     })?;
     // Only a passage of text can be rewritten; a whole-file item is a choice between files.
-    let editable = planned(history, &session)?
+    let editable = planned(history, &session, plans)?
+        .files
         .iter()
         .any(|(path, triple, plan)| {
             items(path, triple, plan, "")
@@ -435,6 +514,17 @@ pub fn edit(
 /// Write the merged files and record the merge. Refuses if the working copy has changed since
 /// the review began, because the merge was computed against the state captured then.
 pub fn finish(project: &Project, history: &History, me: &Author, bundle_id: &str) -> Result<Oid> {
+    finish_with(project, history, me, bundle_id, &ReviewPlans::default())
+}
+
+/// The same, with the review's plan taken from `plans` when it was kept there.
+pub fn finish_with(
+    project: &Project,
+    history: &History,
+    me: &Author,
+    bundle_id: &str,
+    plans: &ReviewPlans,
+) -> Result<Oid> {
     let session = load(project, bundle_id)?.ok_or_else(|| {
         Error::app(
             "not_found",
@@ -453,10 +543,10 @@ pub fn finish(project: &Project, history: &History, me: &Author, bundle_id: &str
     }
     // Resolve everything before touching any file, so an unresolved conflict changes nothing.
     let mut changes = Vec::new();
-    for (path, triple, plan) in planned(history, &session)? {
-        let merged = resolve(&path, &triple, &plan, &session.decisions, &session.custom)?;
+    for (path, triple, plan) in planned(history, &session, plans)?.files.iter() {
+        let merged = resolve(path, triple, plan, &session.decisions, &session.custom)?;
         if merged != triple.ours {
-            changes.push((path, merged));
+            changes.push((path.clone(), merged));
         }
     }
     // The files as they will be afterwards must all be nameable and able to sit side by side.
@@ -1054,6 +1144,48 @@ mod tests {
             file(a, "main.tex"),
             "one\ntwo\nthree\nfour\nfive\nsix\nmine and theirs\n"
         );
+    }
+
+    #[test]
+    fn a_review_is_planned_once_and_each_decision_still_shows_and_merges() {
+        let pair = hand_off(
+            &[("main.tex", Some("one\ntwo\nthree\nfour\nfive\nsix\nmine\n"))],
+            &[
+                (
+                    "main.tex",
+                    Some("one\ntwo\nthree\nfour\nfive\nsix\ntheirs\n"),
+                ),
+                ("new.tex", Some("n\n")),
+            ],
+        );
+        let (a, ha, id) = (&pair.a, &pair.ha, pair.bundle_id.as_str());
+        let me = author("Tamer");
+        let plans = ReviewPlans::default();
+        let kept = || plans.0.lock().unwrap().clone().unwrap();
+        assert_eq!(get_with(a, ha, &me, id, &plans).unwrap().unresolved, 1);
+        let first = kept();
+        decide(a, id, "main.tex#0", Decision::Theirs).unwrap();
+        let decided = get_with(a, ha, &me, id, &plans).unwrap();
+        assert_eq!(decided.unresolved, 0);
+        assert_eq!(decided.items[0].decision, Some(Decision::Theirs));
+        edit_with(a, ha, id, "main.tex#0", "both", &plans).unwrap();
+        assert_eq!(
+            get_with(a, ha, &me, id, &plans).unwrap().items[0]
+                .custom
+                .as_deref(),
+            Some("both")
+        );
+        decide(a, id, "main.tex#0", Decision::Theirs).unwrap();
+        // Planned once for all of these.
+        assert!(Arc::ptr_eq(&first, &kept()));
+        finish_with(a, ha, &me, id, &plans).unwrap();
+        plans.forget();
+        assert!(plans.0.lock().unwrap().is_none());
+        assert_eq!(
+            file(a, "main.tex"),
+            "one\ntwo\nthree\nfour\nfive\nsix\ntheirs\n"
+        );
+        assert_eq!(file(a, "new.tex"), "n\n");
     }
 
     #[test]

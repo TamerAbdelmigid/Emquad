@@ -4,7 +4,6 @@ import "@fontsource/hanken-grotesk/600.css";
 import "@fontsource/hanken-grotesk/800.css";
 import "@fontsource/geist-mono/400.css";
 import "@fontsource/geist-mono/500.css";
-import "@fontsource/dm-mono/400.css";
 import "@fontsource/dm-mono/500.css";
 import "./design/tokens.css";
 import "./design/themes.css";

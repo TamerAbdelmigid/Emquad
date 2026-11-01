@@ -89,3 +89,10 @@ describe("the preamble, explained", () => {
     expect(list[4]).toMatchObject({ what: "", by: "" });
   });
 });
+
+describe("My commands and comments", () => {
+  it("leaves out a command commented out after a line break, \\\\%", () => {
+    const text = doc("\\newcommand{\\kept}{yes}\nRow one\\\\% \\newcommand{\\gone}{x}\n");
+    expect(myCommands(text).map((c) => c.name)).toEqual(["kept"]);
+  });
+});

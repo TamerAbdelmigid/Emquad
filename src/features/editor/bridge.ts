@@ -5,15 +5,13 @@ import { COMMANDS, ENVIRONMENTS } from "./latex";
 import { settingsLine } from "./tableModel";
 import { plainWrapSafe } from "./formatting";
 import { closingBrace, documentStart } from "./visualModel";
+import { uncommented } from "./latexComments";
 
 export interface MyCommand {
   name: string;
   /** What it prints, as LaTeX. */
   body: string;
 }
-
-/** The text with comments blanked out, every offset kept. */
-const uncommented = (text: string) => text.replace(/(?<!\\)%[^\n]*/g, (c) => " ".repeat(c.length));
 
 /** The commands the document defines that take no argument: \newcommand{\name}{…}. */
 export function myCommands(text: string): MyCommand[] {

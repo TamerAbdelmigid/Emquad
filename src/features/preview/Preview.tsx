@@ -69,9 +69,23 @@ export function Preview(p: Props) {
   useEffect(() => {
     const el = stage.current;
     if (!el) return;
-    const observer = new ResizeObserver(() => setBox({ width: el.clientWidth, height: el.clientHeight }));
+    let timer = 0;
+    const measure = () => {
+      const [width, height] = [el.clientWidth, el.clientHeight];
+      setBox((now) => (now.width === width && now.height === height ? now : { width, height }));
+    };
+    // While the pane is dragged wider or narrower, the pages are drawn again at the new size
+    // once it stops, not at every step: each drawing of a page at a new scale takes a while.
+    const observer = new ResizeObserver(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(measure, 150);
+    });
+    measure();
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(timer);
+    };
   }, []);
 
   const first = sizes[0];

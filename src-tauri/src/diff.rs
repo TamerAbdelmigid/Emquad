@@ -3,6 +3,7 @@
 
 use serde::Serialize;
 use similar::{Algorithm, ChangeTag, DiffOp, TextDiff, capture_diff_slices};
+use std::time::Duration;
 use ts_rs::TS;
 
 /// Lines with their endings kept, so joining them reproduces the input byte for byte.
@@ -20,7 +21,11 @@ pub struct Segment {
 }
 
 pub fn word_segments(old: &str, new: &str) -> Vec<Segment> {
-    let diff = TextDiff::from_words(old, new);
+    // For display only: past the deadline the comparison is coarser, never wrong. The line
+    // comparison that merges rely on (`regions`) has none.
+    let diff = TextDiff::configure()
+        .timeout(Duration::from_millis(100))
+        .diff_words(old, new);
     // When most of a passage was rewritten, word-by-word marks interleave into noise. Showing
     // the old passage struck out and the new one after it reads better. Spaces are not counted:
     // they match in any two sentences and say nothing about how alike the wording is.
@@ -261,6 +266,34 @@ pub fn diff3(base: &str, ours: &str, theirs: &str) -> Vec<Chunk> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_passage_rewritten_throughout_is_compared_in_bounded_time_and_still_reads_back() {
+        // Every word changed in a long passage, as when a .bib is re-exported in another order:
+        // the word comparison gives up on the fine detail rather than take seconds.
+        let old: String = (0..20_000)
+            .map(|i| format!("w{} ", i * 7 % 20_011))
+            .collect();
+        let new: String = (0..20_000)
+            .map(|i| format!("w{} ", i * 13 % 20_011))
+            .collect();
+        let started = std::time::Instant::now();
+        let segments = word_segments(&old, &new);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        let side = |keep: &str| -> String {
+            segments
+                .iter()
+                .filter(|s| s.tag == "equal" || s.tag == keep)
+                .map(|s| s.text.as_str())
+                .collect()
+        };
+        assert_eq!(side("delete"), old);
+        assert_eq!(side("insert"), new);
+    }
     use proptest::prelude::*;
 
     fn side(chunks: &[Chunk], pick: fn(&Chunk) -> &str) -> String {

@@ -173,7 +173,7 @@ pub fn annotate(from: &Path, to: &Path, notes: &[Note]) -> Result<usize> {
     let mut out = std::io::BufWriter::new(tmp);
     doc.save_to(&mut out)?;
     let tmp = out.into_inner().map_err(|e| Error::Io(e.into_error()))?;
-    tmp.persist(to).map_err(|e| Error::Io(e.error))?;
+    crate::project::persist_retrying(tmp, to)?;
     Ok(placed)
 }
 

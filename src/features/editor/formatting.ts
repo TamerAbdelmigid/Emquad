@@ -10,6 +10,7 @@
 // those commands.
 import { type PackageNeed, ensurePackage, packageNotice, settingsLine } from "./tableModel";
 import { documentStart } from "./visualModel";
+import { hasComment, withoutComments } from "./latexComments";
 
 export interface TextChange {
   from: number;
@@ -387,7 +388,7 @@ export function restyle(text: string, from: number, to: number, change: (stack: 
  */
 export function plainWrapSafe(text: string, from: number, to: number): boolean {
   const selected = text.slice(from, to);
-  if (selected.includes("\n") || /(?<!\\)%|\\(?:begin|end|item|verb|lstinline|par)(?![a-zA-Z])/.test(selected)) return false;
+  if (selected.includes("\n") || hasComment(selected) || /\\(?:begin|end|item|verb|lstinline|par)(?![a-zA-Z])/.test(selected)) return false;
   let depth = 0;
   for (let i = 0; i < selected.length; i++) {
     if (selected[i] === "\\") i++;
@@ -526,7 +527,7 @@ export function preambleFor(text: string, needs: Need[], styles: Record<string, 
       // Named only where the package that names colours is, or is being, loaded.
       if (xcolor === null || (typeof xcolor !== "object" && xcolor !== "present")) continue;
       const begin = documentStart(text);
-      const preamble = text.slice(0, begin).replace(/(?<!\\)%[^\n]*/g, "");
+      const preamble = withoutComments(text.slice(0, begin));
       if (new RegExp(String.raw`\\(?:definecolor|colorlet)\s*\{${need.name}\}`).test(preamble)) continue;
       const line = `\\definecolor{${need.name}}{HTML}{${need.hex}}`;
       put(settingsLine(text, line, begin));

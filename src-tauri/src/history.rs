@@ -11,7 +11,9 @@ use git2::{ObjectType, Oid, Repository, Signature, Sort, Tree};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 use ts_rs::TS;
 
 pub const MAIN: &str = "refs/heads/main";
@@ -101,6 +103,45 @@ pub struct History {
     pub repo: Repository,
 }
 
+/// What each working file was last stored as, by its size and time of change, so that showing
+/// History reads again only the files that changed since. Only for showing: a version, and any
+/// decision that leads to overwriting files, reads every file, since a file can change without
+/// its size and time doing so (one put back from a backup, say).
+#[derive(Default)]
+pub struct WorkingCache(Mutex<HashMap<PathBuf, (u64, SystemTime, Oid)>>);
+
+impl WorkingCache {
+    /// A file changed this recently is read again however it looks: a second change within
+    /// the same tick of the clock would not show in its time of change.
+    const SETTLED: Duration = Duration::from_secs(2);
+
+    /// The stored object for the file at `path`, stored now when it changed or was not seen.
+    fn blob(&self, repo: &Repository, path: &Path) -> Result<Oid> {
+        let meta = fs::metadata(path)?;
+        let changed = meta.modified().ok();
+        if let Some(changed) = changed {
+            let cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(&(len, time, oid)) = cache.get(path)
+                && len == meta.len()
+                && time == changed
+                && repo.odb()?.exists(oid)
+            {
+                return Ok(oid);
+            }
+        }
+        let oid = repo.blob(&fs::read(path)?)?;
+        if let Some(changed) = changed
+            && SystemTime::now()
+                .duration_since(changed)
+                .is_ok_and(|age| age >= Self::SETTLED)
+        {
+            let mut cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            cache.insert(path.to_path_buf(), (meta.len(), changed, oid));
+        }
+        Ok(oid)
+    }
+}
+
 fn trailer<'a>(message: &'a str, key: &str) -> Option<&'a str> {
     message
         .lines()
@@ -134,7 +175,12 @@ impl History {
         Ok(oid)
     }
 
-    fn tree_from_dir(&self, dir: &Path, root: bool) -> Result<Option<Oid>> {
+    fn tree_from_dir(
+        &self,
+        dir: &Path,
+        root: bool,
+        cache: Option<&WorkingCache>,
+    ) -> Result<Option<Oid>> {
         let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
         entries.sort_by_key(|e| e.file_name());
         let mut builder = self.repo.treebuilder(None)?;
@@ -146,11 +192,14 @@ impl History {
             }
             let ty = entry.file_type()?;
             if ty.is_dir() {
-                if let Some(sub) = self.tree_from_dir(&entry.path(), false)? {
+                if let Some(sub) = self.tree_from_dir(&entry.path(), false, cache)? {
                     builder.insert(name, sub, 0o040000)?;
                 }
             } else if ty.is_file() {
-                let blob = self.repo.blob(&fs::read(entry.path())?)?;
+                let blob = match cache {
+                    Some(cache) => cache.blob(&self.repo, &entry.path())?,
+                    None => self.repo.blob(&fs::read(entry.path())?)?,
+                };
                 builder.insert(name, blob, 0o100644)?;
             }
         }
@@ -163,12 +212,24 @@ impl History {
     /// Store the folder's current files and return the tree that describes them.
     pub fn tree_of_dir(&self, dir: &Path) -> Result<Oid> {
         Ok(self
-            .tree_from_dir(dir, true)?
+            .tree_from_dir(dir, true, None)?
+            .expect("root tree always exists"))
+    }
+
+    /// The working copy's tree for showing it, the files unchanged since `cache` last saw them
+    /// not read again. Never for a version or a decision: see `WorkingCache`.
+    fn working_tree_for_display(&self, project: &Project, cache: &WorkingCache) -> Result<Oid> {
+        Ok(self
+            .tree_from_dir(&project.root, true, Some(cache))?
             .expect("root tree always exists"))
     }
 
     pub fn is_dirty(&self, project: &Project) -> Result<bool> {
         let work = self.tree_of_dir(&project.root)?;
+        self.differs_from_head(work)
+    }
+
+    fn differs_from_head(&self, work: Oid) -> Result<bool> {
         Ok(match self.head() {
             Some(head) => self.repo.find_commit(head)?.tree_id() != work,
             None => true,
@@ -242,6 +303,15 @@ impl History {
     }
 
     pub fn list(&self, project: &Project) -> Result<HistoryList> {
+        self.list_with(project, None)
+    }
+
+    /// The same, for showing: whether the working copy has changes is told with `cache`.
+    pub fn list_for_display(&self, project: &Project, cache: &WorkingCache) -> Result<HistoryList> {
+        self.list_with(project, Some(cache))
+    }
+
+    fn list_with(&self, project: &Project, cache: Option<&WorkingCache>) -> Result<HistoryList> {
         let head = self.head();
         let bundles = self.bundle_refs()?;
         let mut on_main = HashSet::new();
@@ -287,7 +357,12 @@ impl History {
         Ok(HistoryList {
             versions,
             head: head.map(|h| h.to_string()),
-            dirty: self.is_dirty(project)?,
+            dirty: match cache {
+                Some(cache) => {
+                    self.differs_from_head(self.working_tree_for_display(project, cache)?)?
+                }
+                None => self.is_dirty(project)?,
+            },
         })
     }
 
@@ -297,6 +372,20 @@ impl History {
             self.tree_of_dir(&project.root)
         } else {
             Ok(self.repo.find_commit(self.parse_id(spec)?)?.tree_id())
+        }
+    }
+
+    /// The same, for showing: the working copy is read with `cache`.
+    pub fn tree_for_display(
+        &self,
+        project: &Project,
+        spec: &str,
+        cache: &WorkingCache,
+    ) -> Result<Oid> {
+        if spec == WORKING {
+            self.working_tree_for_display(project, cache)
+        } else {
+            self.tree_for(project, spec)
         }
     }
 
@@ -410,10 +499,11 @@ impl History {
     }
 
     pub fn file_diff(&self, old: Oid, new: Oid, path: &str) -> Result<FileDiff> {
+        // The one file looked up by its path, rather than every file of both versions listed.
         let read = |tree: Oid| -> Result<Vec<u8>> {
-            match self.files_in(tree)?.get(path) {
-                Some(id) => self.blob(*id),
-                None => Ok(Vec::new()),
+            match self.repo.find_tree(tree)?.get_path(Path::new(path)) {
+                Ok(entry) if entry.kind() == Some(ObjectType::Blob) => self.blob(entry.id()),
+                _ => Ok(Vec::new()),
             }
         };
         let (a, b) = (read(old)?, read(new)?);
@@ -676,6 +766,67 @@ pub mod tests {
         assert!(h.delete_kept(&p, &me, "").is_err());
         assert!(h.delete_kept(&p, &me, "./").is_err());
         assert_eq!(h.list(&p).unwrap().versions.len(), versions);
+    }
+
+    #[test]
+    fn history_is_shown_without_reading_unchanged_files_and_versions_read_them_all() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (p, h) = new_project(&tmp.path().join("p"));
+        let me = author("Tamer");
+        let cache = WorkingCache::default();
+        let path = p.root.join("main.tex");
+        let an_hour_ago = SystemTime::now() - Duration::from_secs(3600);
+        let settle = |text: &str| {
+            fs::write(&path, text).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(an_hour_ago)
+                .unwrap();
+        };
+        settle("aaaa\n");
+        h.snapshot(&p, &me, "snapshot", "A").unwrap();
+        // Shown with the cache, the working copy reads as the uncached one does.
+        let shown = h.list_for_display(&p, &cache).unwrap();
+        assert!(!shown.dirty);
+        assert_eq!(
+            h.tree_for_display(&p, WORKING, &cache).unwrap(),
+            h.tree_for(&p, WORKING).unwrap()
+        );
+        // A change that alters the size is seen through the cache.
+        settle("aaaaaa\n");
+        assert!(h.list_for_display(&p, &cache).unwrap().dirty);
+        settle("aaaa\n");
+        assert!(!h.list_for_display(&p, &cache).unwrap().dirty);
+        // A change that keeps the size and the time of change can pass the cache unseen, so a
+        // version never takes the cache's word: it stores the bytes as they are (invariant 2).
+        settle("bbbb\n");
+        assert!(
+            !h.list_for_display(&p, &cache).unwrap().dirty,
+            "shown from the cache"
+        );
+        let version = h.snapshot(&p, &me, "snapshot", "B").unwrap();
+        let tree = h.repo.find_commit(version).unwrap().tree().unwrap();
+        let stored = h
+            .blob(tree.get_path(Path::new("main.tex")).unwrap().id())
+            .unwrap();
+        assert_eq!(stored, b"bbbb\n");
+        assert!(!h.is_dirty(&p).unwrap());
+    }
+
+    #[test]
+    fn a_file_just_changed_is_read_again_however_it_looks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (p, h) = new_project(&tmp.path().join("p"));
+        let cache = WorkingCache::default();
+        p.write_file("main.tex", "one\n").unwrap();
+        h.snapshot(&p, &author("Tamer"), "snapshot", "A").unwrap();
+        assert!(!h.list_for_display(&p, &cache).unwrap().dirty);
+        // Written within the same moment, at the same size: not taken from the cache.
+        p.write_file("main.tex", "two\n").unwrap();
+        assert!(h.list_for_display(&p, &cache).unwrap().dirty);
+        assert!(cache.0.lock().unwrap().is_empty());
     }
 
     #[test]

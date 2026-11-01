@@ -1,10 +1,33 @@
 // Drawing a short piece of LaTeX as it will read: mathematics typeset, bold and italic shown
 // as such, the rest as written. Used for table cells.
-import katex from "katex";
-import "katex/dist/katex.min.css";
 import { closingBrace } from "./visualModel";
 
+type Katex = typeof import("katex").default;
+let katex: Katex | null = null;
+/** Formulas asked for before KaTeX arrived, typeset once it has. */
+const waiting = new Set<() => void>();
+
+/**
+ * KaTeX, loaded once the app has started rather than before it: the start screen has no
+ * mathematics, and KaTeX is a fifth of the app's code.
+ */
+export const katexReady: Promise<Katex> = Promise.all([import("katex"), import("katex/dist/katex.min.css")]).then(([loaded]) => {
+  katex = loaded.default;
+  for (const draw of waiting) draw();
+  waiting.clear();
+  return katex;
+});
+
+/** KaTeX if it has arrived, else null. */
+export const katexNow = (): Katex | null => katex;
+
 export function typeset(el: HTMLElement, tex: string, display: boolean) {
+  if (!katex) {
+    // Shown as written for the moment it takes KaTeX to arrive.
+    el.textContent = tex;
+    waiting.add(() => typeset(el, tex, display));
+    return;
+  }
   // A formula that cannot be typeset is shown as its source, marked, never as an error box.
   try {
     katex.render(tex, el, { displayMode: display, throwOnError: true, output: "html" });

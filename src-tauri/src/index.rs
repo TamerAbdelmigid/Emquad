@@ -5,11 +5,54 @@ use crate::error::Result;
 use crate::project::{Project, as_text};
 use regex::Regex;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::path::{Component, Path, Prefix};
-use std::sync::LazyLock;
+use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::SystemTime;
 use ts_rs::TS;
+
+/// The references read from each `.bib` file, kept until the file's size or time of change
+/// differs: a long bibliography is read once, not again at every save and compile.
+#[derive(Default)]
+pub struct BibCache(Mutex<HashMap<PathBuf, BibRead>>);
+
+type BibRead = ((u64, Option<SystemTime>), Arc<Vec<Citation>>);
+
+impl BibCache {
+    /// The references in the `.bib` file at `path`, the last of any key that appears twice;
+    /// none when it cannot be read as text or is larger than `max`.
+    fn citations(&self, path: &Path, max: u64) -> Arc<Vec<Citation>> {
+        let Ok(meta) = fs::metadata(path) else {
+            return Arc::default();
+        };
+        if !meta.is_file() || meta.len() > max {
+            return Arc::default();
+        }
+        let stamp = (meta.len(), meta.modified().ok());
+        let mut cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((was, read)) = cache.get(path)
+            && *was == stamp
+        {
+            return read.clone();
+        }
+        let mut found = BTreeMap::new();
+        if let Ok(bytes) = fs::read(path)
+            && let Some(text) = as_text(&bytes)
+        {
+            citations(text, &mut found);
+        }
+        let read = Arc::new(found.into_values().collect::<Vec<_>>());
+        cache.insert(path.to_path_buf(), (stamp, read.clone()));
+        read
+    }
+
+    /// Forget the files not read in the last index, such as those of a project closed since.
+    fn keep_only(&self, read: &BTreeSet<PathBuf>) {
+        let mut cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|path, _| read.contains(path));
+    }
+}
 
 /// A pattern made once, on first use: a project's bibliography can hold thousands of entries.
 macro_rules! pattern {
@@ -547,6 +590,18 @@ fn uncomment(line: &str) -> &str {
 }
 
 pub fn build(project: &Project) -> Result<ProjectIndex> {
+    build_with(project, &BibCache::default())
+}
+
+/// The index, with the references of `.bib` files that have not changed taken from `bibs`.
+pub fn build_with(project: &Project, bibs: &BibCache) -> Result<ProjectIndex> {
+    let mut read_bibs = BTreeSet::new();
+    let mut add = |path: &Path, max: u64, found: &mut BTreeMap<String, Citation>| {
+        read_bibs.insert(path.to_path_buf());
+        for c in bibs.citations(path, max).iter() {
+            found.insert(c.key.clone(), c.clone());
+        }
+    };
     let (mut labels, mut keys) = (BTreeSet::new(), BTreeSet::new());
     let mut places = Vec::new();
     let mut found = BTreeMap::new();
@@ -558,6 +613,11 @@ pub fn build(project: &Project) -> Result<ProjectIndex> {
         let is_tex = rel.ends_with(".tex");
         let is_style = rel.ends_with(".sty") || rel.ends_with(".cls");
         if !is_tex && !is_style && !rel.ends_with(".bib") {
+            continue;
+        }
+        if !is_tex && !is_style {
+            add(&path, u64::MAX, &mut found);
+            inside_bibs.insert(path);
             continue;
         }
         let Ok(bytes) = fs::read(&path) else { continue };
@@ -588,9 +648,6 @@ pub fn build(project: &Project) -> Result<ProjectIndex> {
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
             style_packages.insert(name, loaded_packages(text));
-        } else {
-            inside_bibs.insert(path.clone());
-            citations(text, &mut found);
         }
     }
     // A .bib file the document names but that is kept outside the project, such as a shared
@@ -619,14 +676,9 @@ pub fn build(project: &Project) -> Result<ProjectIndex> {
         {
             continue;
         }
-        if !fs::metadata(&real).is_ok_and(|m| m.is_file() && m.len() <= MAX_OUTSIDE_BIB) {
-            continue;
-        }
-        let Ok(bytes) = fs::read(&real) else { continue };
-        if let Some(text) = as_text(&bytes) {
-            citations(text, &mut found);
-        }
+        add(&real, MAX_OUTSIDE_BIB, &mut found);
     }
+    bibs.keep_only(&read_bibs);
     keys.extend(found.keys().cloned());
     Ok(ProjectIndex {
         labels: labels.into_iter().collect(),
@@ -919,5 +971,35 @@ mod tests {
         assert_eq!(get("many").authors, "Mittelbach et al.");
         assert_eq!(get("many").year, "2004");
         assert_eq!(get("bare").authors, "");
+    }
+
+    #[test]
+    fn a_bib_file_is_read_again_only_when_it_changes_and_the_index_is_the_same() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = Project::create(&tmp.path().join("p"), "p", "article").unwrap();
+        p.write_file("refs.bib", "@book{a, title={One}}\n@book{b, title={Two}}\n")
+            .unwrap();
+        p.write_file("more.bib", "@book{b, title={Later}}\n")
+            .unwrap();
+        let bibs = BibCache::default();
+        let cached = build_with(&p, &bibs).unwrap();
+        let fresh = build(&p).unwrap();
+        assert_eq!(cached.citations, fresh.citations);
+        assert_eq!(cached.cite_keys, ["a", "b"]);
+        let path = p.root.join("refs.bib");
+        let first = bibs.citations(&path, u64::MAX);
+        assert!(Arc::ptr_eq(&first, &bibs.citations(&path, u64::MAX)));
+        p.write_file(
+            "refs.bib",
+            "@book{a, title={One}}\n@book{c, title={Three}}\n",
+        )
+        .unwrap();
+        let changed = build_with(&p, &bibs).unwrap();
+        assert_eq!(changed.cite_keys, ["a", "b", "c"]);
+        assert_eq!(changed.citations, build(&p).unwrap().citations);
+        // A file gone is forgotten.
+        fs::remove_file(p.root.join("more.bib")).unwrap();
+        build_with(&p, &bibs).unwrap();
+        assert_eq!(bibs.0.lock().unwrap().len(), 1);
     }
 }

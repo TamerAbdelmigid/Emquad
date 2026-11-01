@@ -38,7 +38,7 @@ fn compiles_reports_errors_and_maps_between_source_and_pdf() {
     project.write_file("sections/proof.tex", PROOF).unwrap();
     let running = Arc::new(Mutex::new(None));
     let lines = Mutex::new(0usize);
-    let on_log = |_: &str| *lines.lock().unwrap() += 1;
+    let on_log = |batch: &[String]| *lines.lock().unwrap() += batch.len();
 
     let out = compile::run(&project, engine.as_ref(), &running, &on_log).unwrap();
     assert!(out.ok, "{out:?}");

@@ -5,7 +5,7 @@
 // goes decides which is used: a formula symbol typed in text is put in $…$, and a text symbol
 // typed in a formula is put in \mbox{…}, so whatever is chosen compiles where it lands.
 
-import { MATH_ENVIRONMENT } from "./mathEnvironments";
+import { MATH_ENVIRONMENT, TEXT_IN_MATH, VERBATIM_ENVIRONMENT } from "./mathEnvironments";
 
 export interface Sym {
   /** Shown on the tile when there is no formula to typeset, and searched for. */
@@ -240,9 +240,7 @@ export function symbolsById(ids: string[]): Sym[] {
 /** Environments whose body is mathematics. */
 const MATH_ENVS = MATH_ENVIRONMENT;
 /** Commands whose argument is text again, inside a formula. */
-const TEXT_IN_MATH = /^(?:text|textrm|textit|textbf|textsf|texttt|textnormal|textup|mbox|hbox|intertext|shortintertext|emph)$/;
 /** Environments whose body is not LaTeX at all. */
-const VERBATIM = /^(?:verbatim|Verbatim|lstlisting|minted|comment)\*?$/;
 
 /**
  * Whether the place `pos` in `text` is inside a formula: $…$, $$…$$, \(…\), \[…\], a
@@ -281,7 +279,7 @@ export function mathAt(text: string, pos: number): boolean {
         continue;
       }
       const env = name === "begin" || name === "end" ? /^\{([^{}]*)\}/.exec(text.slice(i + 1 + name.length, i + 80)) : null;
-      if (env && name === "begin" && VERBATIM.test(env[1])) {
+      if (env && name === "begin" && VERBATIM_ENVIRONMENT.test(env[1])) {
         const close = text.indexOf(`\\end{${env[1]}}`, i);
         if (close < 0 || close >= end) return false;
         i = close + env[1].length + 5;

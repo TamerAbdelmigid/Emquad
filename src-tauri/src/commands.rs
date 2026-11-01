@@ -64,6 +64,14 @@ pub struct Session {
     /// The source/PDF map of the last compile, read once rather than at every lookup, with the
     /// file it was read from, its size and its time of change.
     pub synctex: Mutex<Option<(SyncTexStamp, Arc<SyncTex>)>>,
+    /// The `\graphicspath` folders, read again only when a `.tex` file has changed.
+    pub graphics_paths: crate::project::GraphicsPaths,
+    /// The references read from each `.bib` file, until it changes.
+    pub bibs: index::BibCache,
+    /// What each working file was last stored as, for showing History without reading every file.
+    pub working: crate::history::WorkingCache,
+    /// The review being decided in the window, planned once rather than at every decision.
+    pub reviews: review::ReviewPlans,
 }
 
 type SyncTexStamp = (PathBuf, u64, Option<std::time::SystemTime>);
@@ -383,10 +391,29 @@ pub fn pandoc_available() -> bool {
     crate::pandoc::find().is_some()
 }
 
+/// Run a long command on a thread kept for blocking work, so that it does not hold up the
+/// threads that answer the window's quick requests: what is typed going to texlab, a save.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| Error::app("internal", format!("The work stopped unexpectedly: {e}")))?
+}
+
 /// Turn the document into a Word file where the user chose, with the references of the .bib
 /// files `bibliographies` (project paths). What Pandoc warned about.
-#[tauri::command(async)]
-pub fn word_export(
+#[tauri::command]
+pub async fn word_export(
+    app: AppHandle,
+    window: tauri::Window,
+    dest: String,
+    bibliographies: Vec<String>,
+) -> Result<Vec<String>> {
+    blocking(move || word_export_blocking(window, app.state(), dest, bibliographies)).await
+}
+
+fn word_export_blocking(
     window: tauri::Window,
     state: State<AppState>,
     dest: String,
@@ -437,8 +464,18 @@ fn folder_name(stem: &str) -> String {
 
 /// Make a new project from a Word file, in a folder named after it inside `parent_dir` (or
 /// "Name 2" and so on when that one has files in it), and open it.
-#[tauri::command(async)]
-pub fn word_import(
+#[tauri::command]
+pub async fn word_import(
+    app: AppHandle,
+    window: tauri::Window,
+    source: String,
+    parent_dir: String,
+) -> Result<WordImport> {
+    blocking(move || word_import_blocking(app.clone(), window, app.state(), source, parent_dir))
+        .await
+}
+
+fn word_import_blocking(
     app: AppHandle,
     window: tauri::Window,
     state: State<AppState>,
@@ -526,8 +563,16 @@ fn pdf_destination(dest: &str) -> Result<&Path> {
 
 /// Save a copy of the PDF where the user chose with each open comment on it, as a PDF viewer
 /// shows comments. How many were put on.
-#[tauri::command(async)]
-pub fn pdf_save_with_comments(
+#[tauri::command]
+pub async fn pdf_save_with_comments(
+    app: AppHandle,
+    window: tauri::Window,
+    dest: String,
+) -> Result<usize> {
+    blocking(move || pdf_save_with_comments_blocking(window, app.state(), dest)).await
+}
+
+fn pdf_save_with_comments_blocking(
     window: tauri::Window,
     state: State<AppState>,
     dest: String,
@@ -544,8 +589,19 @@ pub fn pdf_save_with_comments(
 
 /// Save a copy of the PDF where the user chose with what changed since `version` marked on
 /// it, that version named `label` in the notes. How many marks were put on.
-#[tauri::command(async)]
-pub fn pdf_save_with_changes(
+#[tauri::command]
+pub async fn pdf_save_with_changes(
+    app: AppHandle,
+    window: tauri::Window,
+    version: String,
+    label: String,
+    dest: String,
+) -> Result<usize> {
+    blocking(move || pdf_save_with_changes_blocking(window, app.state(), version, label, dest))
+        .await
+}
+
+fn pdf_save_with_changes_blocking(
     window: tauri::Window,
     state: State<AppState>,
     version: String,
@@ -557,7 +613,8 @@ pub fn pdf_save_with_changes(
     let pdf = compiled_pdf(&p)?;
     let sync = synctex(&session, &p)?;
     let h = History::open(&p)?;
-    let (old, new) = trees(&p, &h, WORKING, Some(&version))?;
+    // Written into a file to send: every working file read, none taken from the cache.
+    let (old, new) = trees(&p, &h, WORKING, Some(&version), None)?;
     let mut diffs = Vec::new();
     for file in h.changed_files(old, new)? {
         if file.status != "deleted" && file.path.to_lowercase().ends_with(".tex") {
@@ -727,7 +784,7 @@ pub fn project_search(
 #[tauri::command(async)]
 pub fn project_index(window: tauri::Window, state: State<AppState>) -> Result<ProjectIndex> {
     let session = state.session(window.label());
-    index::build(&current(&session)?)
+    index::build_with(&current(&session)?, &session.bibs)
 }
 
 #[tauri::command(async)]
@@ -983,8 +1040,12 @@ pub fn picture_import(
 
 // ---------- compile ----------
 
-#[tauri::command(async)]
-pub fn compile_run(
+#[tauri::command]
+pub async fn compile_run(app: AppHandle, window: tauri::Window) -> Result<BuildOutput> {
+    blocking(move || compile_run_blocking(app.clone(), window, app.state())).await
+}
+
+fn compile_run_blocking(
     app: AppHandle,
     window: tauri::Window,
     state: State<AppState>,
@@ -999,8 +1060,8 @@ pub fn compile_run(
         .unwrap_or_else(|e| e.into_inner());
     let engine = compile::pick_engine(&project.info.engine, &state.sidecar_dirs)?;
     let _ = app.emit_to(window.label(), "compile://started", engine.name());
-    let on_log = |line: &str| {
-        let _ = app.emit_to(window.label(), "compile://log", line);
+    let on_log = |lines: &[String]| {
+        let _ = app.emit_to(window.label(), "compile://log", lines);
     };
     let output = compile::run(&project, engine.as_ref(), &session.compile_pid, &on_log)?;
     Ok(output)
@@ -1025,7 +1086,7 @@ pub fn project_image(
     let session = state.session(window.label());
     let p = current(&session)?;
     let found = p
-        .find_image(&path)?
+        .find_image_in(&path, &session.graphics_paths.get(&p))?
         .ok_or_else(|| Error::app("no_image", format!("There is no picture called {path}")))?;
     Ok(tauri::ipc::Response::new(fs::read(found)?))
 }
@@ -1050,7 +1111,7 @@ pub fn pdf_save(window: tauri::Window, state: State<AppState>, dest: String) -> 
         .ok_or_else(|| Error::app("bad_path", "The PDF has no folder to go in"))?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     std::io::copy(&mut fs::File::open(&pdf)?, &mut tmp)?;
-    tmp.persist(dest).map_err(|e| Error::Io(e.error))?;
+    crate::project::persist_retrying(tmp, dest)?;
     Ok(())
 }
 
@@ -1143,11 +1204,19 @@ fn author(state: &AppState) -> Result<crate::history::Author> {
 pub fn history_list(window: tauri::Window, state: State<AppState>) -> Result<HistoryList> {
     let session = state.session(window.label());
     let p = current(&session)?;
-    History::open(&p)?.list(&p)
+    History::open(&p)?.list_for_display(&p, &session.working)
 }
 
-#[tauri::command(async)]
-pub fn history_snapshot(
+#[tauri::command]
+pub async fn history_snapshot(
+    app: AppHandle,
+    window: tauri::Window,
+    label: String,
+) -> Result<String> {
+    blocking(move || history_snapshot_blocking(window, app.state(), label)).await
+}
+
+fn history_snapshot_blocking(
     window: tauri::Window,
     state: State<AppState>,
     label: String,
@@ -1179,15 +1248,21 @@ pub fn history_keep_while_writing(window: tauri::Window, state: State<AppState>)
 }
 
 /// `against` of `None` means the version's natural comparison (see `History::natural_base`).
+/// With `cache`, for showing only, the working copy's unchanged files are not read again.
 fn trees(
     p: &Project,
     h: &History,
     version: &str,
     against: Option<&str>,
+    cache: Option<&crate::history::WorkingCache>,
 ) -> Result<(git2::Oid, git2::Oid)> {
-    let new = h.tree_for(p, version)?;
+    let tree = |spec: &str| match cache {
+        Some(cache) => h.tree_for_display(p, spec, cache),
+        None => h.tree_for(p, spec),
+    };
+    let new = tree(version)?;
     let old = match against {
-        Some(a) => h.tree_for(p, a)?,
+        Some(a) => tree(a)?,
         None => h.natural_base(version)?,
     };
     Ok((old, new))
@@ -1203,7 +1278,7 @@ pub fn history_changed_files(
     let session = state.session(window.label());
     let p = current(&session)?;
     let h = History::open(&p)?;
-    let (old, new) = trees(&p, &h, &version, against.as_deref())?;
+    let (old, new) = trees(&p, &h, &version, against.as_deref(), Some(&session.working))?;
     h.changed_files(old, new)
 }
 
@@ -1218,12 +1293,20 @@ pub fn history_file_diff(
     let session = state.session(window.label());
     let p = current(&session)?;
     let h = History::open(&p)?;
-    let (old, new) = trees(&p, &h, &version, against.as_deref())?;
+    let (old, new) = trees(&p, &h, &version, against.as_deref(), Some(&session.working))?;
     h.file_diff(old, new, &path)
 }
 
-#[tauri::command(async)]
-pub fn history_restore(
+#[tauri::command]
+pub async fn history_restore(
+    app: AppHandle,
+    window: tauri::Window,
+    version: String,
+) -> Result<String> {
+    blocking(move || history_restore_blocking(window, app.state(), version)).await
+}
+
+fn history_restore_blocking(
     window: tauri::Window,
     state: State<AppState>,
     version: String,
@@ -1265,8 +1348,31 @@ pub fn packages_info(window: tauri::Window, state: State<AppState>) -> Result<Pa
     })
 }
 
-#[tauri::command(async)]
-pub fn bundle_export(
+#[tauri::command]
+pub async fn bundle_export(
+    app: AppHandle,
+    window: tauri::Window,
+    dest: String,
+    note: String,
+    include_pdf: bool,
+    include_packages: bool,
+    include_comments: bool,
+) -> Result<Manifest> {
+    blocking(move || {
+        bundle_export_blocking(
+            window,
+            app.state(),
+            dest,
+            note,
+            include_pdf,
+            include_packages,
+            include_comments,
+        )
+    })
+    .await
+}
+
+fn bundle_export_blocking(
     window: tauri::Window,
     state: State<AppState>,
     dest: String,
@@ -1387,8 +1493,12 @@ pub fn bundle_inspect(
 }
 
 /// Bring a bundle into the open project for review. Returns the bundle id.
-#[tauri::command(async)]
-pub fn bundle_import(
+#[tauri::command]
+pub async fn bundle_import(app: AppHandle, window: tauri::Window, path: String) -> Result<String> {
+    blocking(move || bundle_import_blocking(window, app.state(), path)).await
+}
+
+fn bundle_import_blocking(
     window: tauri::Window,
     state: State<AppState>,
     path: String,
@@ -1401,8 +1511,18 @@ pub fn bundle_import(
     Ok(imported?.bundle_id)
 }
 
-#[tauri::command(async)]
-pub fn bundle_import_new(
+#[tauri::command]
+pub async fn bundle_import_new(
+    app: AppHandle,
+    window: tauri::Window,
+    path: String,
+    parent_dir: String,
+) -> Result<OpenedProject> {
+    blocking(move || bundle_import_new_blocking(app.clone(), window, app.state(), path, parent_dir))
+        .await
+}
+
+fn bundle_import_new_blocking(
     app: AppHandle,
     window: tauri::Window,
     state: State<AppState>,
@@ -1431,7 +1551,13 @@ pub fn review_get(
 ) -> Result<Review> {
     let session = state.session(window.label());
     let p = current(&session)?;
-    review::get(&p, &History::open(&p)?, &author(&state)?, &bundle_id)
+    review::get_with(
+        &p,
+        &History::open(&p)?,
+        &author(&state)?,
+        &bundle_id,
+        &session.reviews,
+    )
 }
 
 #[tauri::command(async)]
@@ -1445,7 +1571,13 @@ pub fn review_decide(
     let session = state.session(window.label());
     let p = current(&session)?;
     review::decide(&p, &bundle_id, &item_id, decision)?;
-    review::get(&p, &History::open(&p)?, &author(&state)?, &bundle_id)
+    review::get_with(
+        &p,
+        &History::open(&p)?,
+        &author(&state)?,
+        &bundle_id,
+        &session.reviews,
+    )
 }
 
 #[tauri::command(async)]
@@ -1459,19 +1591,35 @@ pub fn review_edit(
     let session = state.session(window.label());
     let p = current(&session)?;
     let h = History::open(&p)?;
-    review::edit(&p, &h, &bundle_id, &item_id, &text)?;
-    review::get(&p, &h, &author(&state)?, &bundle_id)
+    review::edit_with(&p, &h, &bundle_id, &item_id, &text, &session.reviews)?;
+    review::get_with(&p, &h, &author(&state)?, &bundle_id, &session.reviews)
 }
 
-#[tauri::command(async)]
-pub fn review_finish(
+#[tauri::command]
+pub async fn review_finish(
+    app: AppHandle,
+    window: tauri::Window,
+    bundle_id: String,
+) -> Result<String> {
+    blocking(move || review_finish_blocking(window, app.state(), bundle_id)).await
+}
+
+fn review_finish_blocking(
     window: tauri::Window,
     state: State<AppState>,
     bundle_id: String,
 ) -> Result<String> {
     let session = state.session(window.label());
     let p = current(&session)?;
-    Ok(review::finish(&p, &History::open(&p)?, &author(&state)?, &bundle_id)?.to_string())
+    let merged = review::finish_with(
+        &p,
+        &History::open(&p)?,
+        &author(&state)?,
+        &bundle_id,
+        &session.reviews,
+    )?;
+    session.reviews.forget();
+    Ok(merged.to_string())
 }
 
 #[tauri::command(async)]
@@ -1481,7 +1629,9 @@ pub fn review_cancel(
     bundle_id: String,
 ) -> Result<()> {
     let session = state.session(window.label());
-    review::cancel(&current(&session)?, &bundle_id)
+    review::cancel(&current(&session)?, &bundle_id)?;
+    session.reviews.forget();
+    Ok(())
 }
 
 // ---------- language server ----------

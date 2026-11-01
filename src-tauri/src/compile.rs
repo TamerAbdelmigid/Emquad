@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use ts_rs::TS;
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -212,13 +212,46 @@ pub fn pdf_path(project: &Project) -> PathBuf {
     project.build_dir().join(stem).with_extension("pdf")
 }
 
+/// Pass the compiler's lines on as they come, gathered into one call at most every `every`, and
+/// return them all: a long document prints tens of thousands of lines, and each call reaches the
+/// window as a message of its own.
+fn relay(
+    rx: mpsc::Receiver<String>,
+    on_log: &(dyn Fn(&[String]) + Sync),
+    every: Duration,
+) -> String {
+    let mut output = String::new();
+    let mut batch = Vec::new();
+    let mut sent: Option<Instant> = None;
+    loop {
+        let done = match rx.recv_timeout(every) {
+            Ok(line) => {
+                output.push_str(&line);
+                output.push('\n');
+                batch.push(line);
+                false
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => false,
+            Err(mpsc::RecvTimeoutError::Disconnected) => true,
+        };
+        if !batch.is_empty() && (done || sent.is_none_or(|s| s.elapsed() >= every)) {
+            on_log(&batch);
+            batch.clear();
+            sent = Some(Instant::now());
+        }
+        if done {
+            return output;
+        }
+    }
+}
+
 /// Run one compile. `running` holds the child's process id while it runs so another thread can
 /// cancel it; `on_log` receives output lines as they arrive.
 pub fn run(
     project: &Project,
     engine: &dyn Engine,
     running: &Arc<Mutex<Option<u32>>>,
-    on_log: &(dyn Fn(&str) + Sync),
+    on_log: &(dyn Fn(&[String]) + Sync),
 ) -> Result<BuildOutput> {
     if project.info.main_file.is_empty() {
         return Err(Error::app(
@@ -277,12 +310,7 @@ pub fn run(
         }));
     }
     drop(tx);
-    let mut output = String::new();
-    for line in rx {
-        on_log(&line);
-        output.push_str(&line);
-        output.push('\n');
-    }
+    let output = relay(rx, on_log, Duration::from_millis(50));
     for r in readers {
         let _ = r.join();
     }
@@ -425,6 +453,32 @@ pub fn parse_log(log: &str, main_file: &str) -> Vec<Diagnostic> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compiler_lines_reach_the_window_together_in_order_and_all_of_them() {
+        let (tx, rx) = mpsc::channel();
+        let sender = std::thread::spawn(move || {
+            for i in 0..1000 {
+                tx.send(format!("line {i}")).unwrap();
+            }
+        });
+        let calls = Mutex::new(Vec::<Vec<String>>::new());
+        let output = relay(
+            rx,
+            &|batch: &[String]| calls.lock().unwrap().push(batch.to_vec()),
+            Duration::from_millis(50),
+        );
+        sender.join().unwrap();
+        let calls = calls.into_inner().unwrap();
+        let all: Vec<String> = calls.iter().flatten().cloned().collect();
+        assert_eq!(
+            all,
+            (0..1000).map(|i| format!("line {i}")).collect::<Vec<_>>()
+        );
+        assert_eq!(output.lines().count(), 1000);
+        // Sent in a burst, they go in a few calls, not one for each.
+        assert!(calls.len() < 50, "{} calls", calls.len());
+    }
 
     fn d(severity: &str, file: &str, line: u32, message: &str) -> Diagnostic {
         Diagnostic {

@@ -8,7 +8,7 @@
 use crate::error::{Error, Result};
 use flate2::read::GzDecoder;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -87,6 +87,10 @@ pub struct SyncTex {
     /// Input tag to project-relative path (forward slashes).
     inputs: HashMap<u32, String>,
     pages: Vec<Vec<Rec>>,
+    /// For each input tag, each line it set and where its records are (page, place on the
+    /// page), in order: made once, so that a lookup does not go through every record. Boxes
+    /// that stack lines (`VBox`) are left out, as lookups leave them out.
+    lines: HashMap<u32, BTreeMap<u32, Vec<(usize, usize)>>>,
 }
 
 fn normalise(raw: &str, cwd: &Path, root: &Path) -> String {
@@ -130,14 +134,16 @@ impl SyncTex {
                 "Compile the document first; there is nothing to look up yet",
             )
         })?;
-        let mut text = String::new();
-        if bytes.starts_with(&[0x1f, 0x8b]) {
+        let raw = if bytes.starts_with(&[0x1f, 0x8b]) {
             let mut raw = Vec::new();
             GzDecoder::new(bytes.as_slice()).read_to_end(&mut raw)?;
-            text = String::from_utf8_lossy(&raw).into_owned();
+            raw
         } else {
-            text.push_str(&String::from_utf8_lossy(&bytes));
-        }
+            bytes
+        };
+        // Taken as it is when it is valid UTF-8, as it nearly always is, rather than copied.
+        let text = String::from_utf8(raw)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
         Ok(Self::parse(&text, cwd, root))
     }
 
@@ -203,7 +209,71 @@ impl SyncTex {
                 _ => {}
             }
         }
-        SyncTex { inputs, pages }
+        let mut lines: HashMap<u32, BTreeMap<u32, Vec<(usize, usize)>>> = HashMap::new();
+        for (p, page) in pages.iter().enumerate() {
+            for (i, r) in page
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.kind != Kind::VBox)
+            {
+                lines
+                    .entry(r.tag)
+                    .or_default()
+                    .entry(r.line)
+                    .or_default()
+                    .push((p, i));
+            }
+        }
+        SyncTex {
+            inputs,
+            pages,
+            lines,
+        }
+    }
+
+    /// The line indexes of the input tags `file` was read under.
+    fn lines_of(&self, file: &str) -> Vec<&BTreeMap<u32, Vec<(usize, usize)>>> {
+        let want = file.replace('\\', "/").to_lowercase();
+        self.inputs
+            .iter()
+            .filter(|(_, p)| p.to_lowercase() == want)
+            .filter_map(|(t, _)| self.lines.get(t))
+            .collect()
+    }
+
+    /// The box around every line of text the records at `found` (page, place) sit in, on the
+    /// first page that has any.
+    fn first_page_box(&self, mut found: Vec<(usize, usize)>) -> Option<PdfRect> {
+        found.sort_unstable();
+        for group in found.chunk_by(|a, b| a.0 == b.0) {
+            let page = &self.pages[group[0].0];
+            let mut boxes: Vec<&Rec> = Vec::new();
+            for &(_, i) in group {
+                // A point stands for the line of text it sits in: its enclosing box.
+                let mut host = Some(&page[i]);
+                while let Some(h) = host.filter(|h| h.kind != Kind::HBox) {
+                    host = h.parent.map(|i| &page[i]);
+                }
+                if let Some(h) = host.filter(|h| h.w > 0.0) {
+                    boxes.push(h);
+                }
+            }
+            if boxes.is_empty() {
+                continue;
+            }
+            let left = boxes.iter().map(|b| b.x).fold(f64::MAX, f64::min);
+            let right = boxes.iter().map(|b| b.x + b.w).fold(f64::MIN, f64::max);
+            let top = boxes.iter().map(|b| b.top()).fold(f64::MAX, f64::min);
+            let bottom = boxes.iter().map(|b| b.bottom()).fold(f64::MIN, f64::max);
+            return Some(PdfRect {
+                page: group[0].0 as u32 + 1,
+                x: left,
+                y: top,
+                width: right - left,
+                height: (bottom - top).max(8.0),
+            });
+        }
+        None
     }
 
     fn tag_of(&self, file: &str) -> Option<u32> {
@@ -223,108 +293,40 @@ impl SyncTex {
 
     /// The same, with the line whose output was found: `line` itself, or one after it.
     pub fn forward_from(&self, file: &str, line: u32) -> Option<(PdfRect, u32)> {
-        let tags: Vec<u32> = {
-            let want = file.replace('\\', "/").to_lowercase();
-            self.inputs
-                .iter()
-                .filter(|(_, p)| p.to_lowercase() == want)
-                .map(|(t, _)| *t)
-                .collect()
-        };
-        if tags.is_empty() {
-            return None;
-        }
-        let mine = |r: &Rec| tags.contains(&r.tag) && r.kind != Kind::VBox;
-        let all = || self.pages.iter().flatten().filter(|r| mine(r));
-        let target = all()
-            .map(|r| r.line)
-            .filter(|l| *l >= line)
+        let lines = self.lines_of(file);
+        let target = lines
+            .iter()
+            .filter_map(|m| m.range(line..).next().map(|(l, _)| *l))
             .min()
-            .or_else(|| all().map(|r| r.line).max())?;
-
-        for (index, page) in self.pages.iter().enumerate() {
-            let mut boxes: Vec<&Rec> = Vec::new();
-            for r in page.iter().filter(|r| mine(r) && r.line == target) {
-                // A point stands for the line of text it sits in: use its enclosing box.
-                let host = match r.kind {
-                    Kind::HBox => Some(r),
-                    _ => {
-                        let mut up = r.parent;
-                        loop {
-                            match up.map(|i| &page[i]) {
-                                Some(p) if p.kind == Kind::HBox => break Some(p),
-                                Some(p) => up = p.parent,
-                                None => break None,
-                            }
-                        }
-                    }
-                };
-                if let Some(h) = host.filter(|h| h.w > 0.0) {
-                    boxes.push(h);
-                }
-            }
-            if boxes.is_empty() {
-                continue;
-            }
-            let left = boxes.iter().map(|b| b.x).fold(f64::MAX, f64::min);
-            let right = boxes.iter().map(|b| b.x + b.w).fold(f64::MIN, f64::max);
-            let top = boxes.iter().map(|b| b.top()).fold(f64::MAX, f64::min);
-            let bottom = boxes.iter().map(|b| b.bottom()).fold(f64::MIN, f64::max);
-            return Some((
-                PdfRect {
-                    page: index as u32 + 1,
-                    x: left,
-                    y: top,
-                    width: right - left,
-                    height: (bottom - top).max(8.0),
-                },
-                target,
-            ));
-        }
-        None
+            .or_else(|| {
+                lines
+                    .iter()
+                    .filter_map(|m| m.keys().next_back().copied())
+                    .max()
+            })?;
+        let found = lines
+            .iter()
+            .filter_map(|m| m.get(&target))
+            .flatten()
+            .copied()
+            .collect();
+        self.first_page_box(found).map(|rect| (rect, target))
     }
 
     /// Where lines `from` to `to` of `file` were set: the box around every line of text they
     /// made on the first page they made any, for drawing a block of LaTeX as it prints. None when
     /// they set nothing.
     pub fn block(&self, file: &str, from: u32, to: u32) -> Option<PdfRect> {
-        let want = file.replace('\\', "/").to_lowercase();
-        let tags: Vec<u32> = self
-            .inputs
-            .iter()
-            .filter(|(_, p)| p.to_lowercase() == want)
-            .map(|(t, _)| *t)
-            .collect();
-        for (index, page) in self.pages.iter().enumerate() {
-            let mut boxes: Vec<&Rec> = Vec::new();
-            for r in page.iter().filter(|r| {
-                tags.contains(&r.tag) && r.kind != Kind::VBox && (from..=to).contains(&r.line)
-            }) {
-                // A point stands for the line of text it sits in.
-                let mut host = Some(r);
-                while let Some(h) = host.filter(|h| h.kind != Kind::HBox) {
-                    host = h.parent.map(|i| &page[i]);
-                }
-                if let Some(h) = host.filter(|h| h.w > 0.0) {
-                    boxes.push(h);
-                }
-            }
-            if boxes.is_empty() {
-                continue;
-            }
-            let left = boxes.iter().map(|b| b.x).fold(f64::MAX, f64::min);
-            let right = boxes.iter().map(|b| b.x + b.w).fold(f64::MIN, f64::max);
-            let top = boxes.iter().map(|b| b.top()).fold(f64::MAX, f64::min);
-            let bottom = boxes.iter().map(|b| b.bottom()).fold(f64::MIN, f64::max);
-            return Some(PdfRect {
-                page: index as u32 + 1,
-                x: left,
-                y: top,
-                width: right - left,
-                height: (bottom - top).max(8.0),
-            });
+        if from > to {
+            return None;
         }
-        None
+        let found = self
+            .lines_of(file)
+            .iter()
+            .flat_map(|m| m.range(from..=to).flat_map(|(_, at)| at))
+            .copied()
+            .collect();
+        self.first_page_box(found)
     }
 
     /// The source line behind a point on a page: the smallest box under the point, refined by
@@ -645,6 +647,8 @@ Count:12
         // Lines that set nothing, and a file not in the compile, have no box.
         assert!(s.block("main.tex", 1, 3).is_none());
         assert!(s.block("missing.tex", 1, 99).is_none());
+        // Lines given the wrong way round set nothing, rather than stopping the lookup.
+        assert!(s.block("main.tex", 8, 5).is_none());
     }
 
     #[test]

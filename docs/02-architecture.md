@@ -107,7 +107,7 @@ App-wide settings (display name, author id, recent projects, preferences) live i
 | `pandoc` | Find Pandoc on this computer and run it: a document to `.docx`, a `.docx` to a new project |
 | `pdfnotes` | Put notes on a copy of the compiled PDF (with `lopdf`): comments as highlights with what was said, changes since a version as highlights with what was there, where SyncTeX places their lines |
 
-Each module exposes plain Rust functions that are unit-tested without Tauri. A thin `commands` layer wraps them as Tauri commands and maps errors to a single serialisable error type with a stable `code` and a user-readable `message`.
+Each module exposes plain Rust functions that are unit-tested without Tauri. A thin `commands` layer wraps them as Tauri commands and maps errors to a single serialisable error type with a stable `code` and a user-readable `message`. A command that can take seconds (compiling, exporting and importing bundles, Word, PDFs with notes, taking or restoring a version, finishing a merge) runs on the thread pool kept for blocking work, so that it never holds up the threads that answer the quick ones, such as what is typed going to texlab, or a save.
 
 ## Command surface
 

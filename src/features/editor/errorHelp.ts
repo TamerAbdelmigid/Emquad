@@ -4,6 +4,7 @@
 import { literalAt } from "./paste";
 import { mathAt } from "./symbols";
 import type { Diagnostic } from "../../ipc/api";
+import { withoutComments } from "./latexComments";
 
 /** A change that puts an error right. */
 export type Fix =
@@ -78,7 +79,7 @@ function onlyBare(text: string, n: number, char: string): number {
 
 /** The commands written on a line, comments left out. */
 function commandsOn(line: string): string[] {
-  const code = line.replace(/(?<!\\)%.*$/, "");
+  const code = withoutComments(line);
   return [...code.matchAll(/\\([a-zA-Z@]+)/g)].map((m) => m[1]);
 }
 

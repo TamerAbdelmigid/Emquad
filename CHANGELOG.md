@@ -4,6 +4,24 @@ Each completed change set gets one numbered, dated section here before it lands 
 
 Versions 0.1.0 to 0.8.0 were numbered when this file was started, one for each change set that had landed; until then every file said 0.1.0.
 
+## 0.20.3 - 2026-11-01
+
+Emquad starts, shows History and handles large projects faster.
+
+- A line commented out after a `\\` line break, such as a command or a table row, is now taken as a comment everywhere, as LaTeX takes it. Before, the page view, My commands, the table editor and other tools read it as written.
+- The editor no longer reads LaTeX inside a file written out by `filecontents` as part of the document, and treats `BVerbatim`, `alltt` and the other verbatim environments alike everywhere.
+- Emquad starts sooner: the formula typesetter now loads just after the window opens, not before. A formula that appears in that moment is shown as written, then typeset.
+- History opens and moves between files quickly in projects with large figures: it reads again only the files that changed. Taking a version and restoring still read every file.
+- Saving and compiling no longer read every `.bib` file again, and pictures in the page view no longer make Emquad read every `.tex` file again for each one.
+- Each decision in a review is quick: the review is worked out once, not again at every choice.
+- Comparing a passage changed throughout, such as a re-sorted `.bib`, no longer takes seconds at each click in History or a review.
+- Saving a PDF with comments or changes is faster on long documents, and so is the page view's look-up of where each block prints.
+- Exporting a bundle, a PDF or a Word file no longer fails when a virus scanner or preview holds the old file for a moment, as saving already did not.
+- Exporting a bundle with large figures is faster: pictures, the PDF and the history are stored as they are, not compressed again.
+- Compiling, exporting and importing no longer make typing and saving wait on computers with few cores.
+- The compile log and the PDF preview take less work while compiling and while the pane is dragged wider or narrower, and the LaTeX path in the status line is read once the cursor rests.
+- Internally: one shared way to find comments, the verbatim list and the text-in-mathematics list; unused functions removed; dependencies pinned to the exact versions in use; zip built without the compressor it never used; unused fonts left out; lint and type-check results cached between runs of the verifier.
+
 ## 0.20.2 - 2026-11-01
 
 Typing keeps up in long documents in the page view.

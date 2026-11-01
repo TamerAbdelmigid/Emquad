@@ -6,6 +6,7 @@ import { EditorView } from "@codemirror/view";
 import { store } from "../../state/store";
 import { mathAt } from "./symbols";
 import { formattedPaste, printed } from "./formattedPaste";
+import { VERBATIM_ENVIRONMENT } from "./mathEnvironments";
 
 
 /**
@@ -26,7 +27,6 @@ const LITERAL_ARGUMENTS = new Set([
   "bibliographystyle", "usepackage", "RequirePackage", "documentclass", "graphicspath", "lstinputlisting", "verb", "input", "subfile",
 ]);
 /** Environments whose text is taken as it is written. */
-const VERBATIM = /^(?:verbatim\*?|Verbatim|lstlisting|minted|comment|filecontents\*?|alltt)$/;
 
 /**
  * Whether `pos` is where text is taken as it is written: in the argument of a command such as
@@ -52,7 +52,7 @@ export function literalAt(text: string, pos: number): boolean {
     if (m[1] === "begin") open.push(m[2]);
     else if (open[open.length - 1] === m[2]) open.pop();
   }
-  return open.some((env) => VERBATIM.test(env));
+  return open.some((env) => VERBATIM_ENVIRONMENT.test(env));
 }
 
 /**

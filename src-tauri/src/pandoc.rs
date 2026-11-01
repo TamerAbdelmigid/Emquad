@@ -199,7 +199,7 @@ pub fn to_word(
         }
     }
     let warnings = run(pandoc, &args, folder, DEADLINE)?.warnings;
-    tmp.persist(dest).map_err(|e| Error::Io(e.error))?;
+    crate::project::persist_retrying(tmp, dest)?;
     Ok(warnings)
 }
 

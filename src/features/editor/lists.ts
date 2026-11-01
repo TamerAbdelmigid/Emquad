@@ -6,6 +6,7 @@
 // hides those lines.
 import { type Env, environments, lineAlone, lineEnd, lineStart, paragraphLines } from "./blocks";
 import type { Need, TextChange } from "./formatting";
+import { hasComment } from "./latexComments";
 
 export type ListKind = "itemize" | "enumerate";
 
@@ -71,7 +72,7 @@ function readLists(text: string, envs: Env[]): List[] {
     // brackets, such as a description's term, is part of its words.
     for (const m of text.slice(env.head, env.end).matchAll(/\\item\b[ \t]?/g)) {
       const at = env.head + m.index;
-      if (inner.some((e) => e.begin < at && at < e.tail) || /(?<!\\)%/.test(text.slice(lineStart(text, at), at))) continue;
+      if (inner.some((e) => e.begin < at && at < e.tail) || hasComment(text.slice(lineStart(text, at), at))) continue;
       const line = lineStart(text, at);
       if (!/^[ \t]*$/.test(text.slice(line, at))) ok = false;
       items.push({ at, text: at + m[0].length, line, end: -1 });
@@ -291,12 +292,6 @@ export function outdentItem(text: string, at: number, toParagraph = false): List
   return { changes };
 }
 
-/** Whether the cursor is at the very start of an item's words, just after its bullet. */
-export function atItemStart(text: string, at: number): boolean {
-  const here = itemAt(text, at);
-  return Boolean(here && here.list.items[here.index].text === at);
-}
-
 /** Whether the item the cursor is in has no words. */
 function emptyItem(text: string, here: { list: List; index: number }): boolean {
   const item = here.list.items[here.index];
@@ -357,11 +352,3 @@ function resumedLine(text: string, list: List): string | null {
   return `${text.slice(list.open.from, list.env.begin)}\\begin{enumerate}[${[...options, "resume"].join(",")}]${text.slice(list.env.head, list.open.to)}`;
 }
 
-/**
- * Backspace at the start of an item's words: the item becomes a paragraph, or, in a list inside
- * another, goes up a level. Null when the cursor is not there.
- */
-export function backspaceAtItemStart(text: string, at: number): ListEdit | null {
-  if (!atItemStart(text, at)) return null;
-  return outdentItem(text, at, true);
-}

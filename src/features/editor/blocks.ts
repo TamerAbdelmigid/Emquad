@@ -5,6 +5,8 @@
 // the page view hides them as it hides a list's.
 import type { TextChange } from "./formatting";
 import { documentStart } from "./visualModel";
+import { uncommented } from "./latexComments";
+import { VERBATIM_ENVIRONMENT } from "./mathEnvironments";
 
 export interface Env {
   name: string;
@@ -20,7 +22,6 @@ export interface Env {
 }
 
 /** Environments whose body is taken as written: nothing inside is a command. */
-const VERBATIM = /^(?:verbatim\*?|Verbatim|BVerbatim|lstlisting|minted|alltt|comment)$/;
 /** Environments that hold paragraphs of text, which the tools here may act inside. */
 const TEXT = /^(?:document|center|flushleft|flushright|quote|quotation|abstract|itemize|enumerate|description|minipage|verse)$/;
 const LISTS = /^(?:itemize|enumerate|description)$/;
@@ -30,10 +31,6 @@ export type Alignment = "left" | "center" | "right" | "justify";
 export type BlockStyle = "quote" | "abstract";
 const STYLE_ENVS = /^(?:quote|quotation|abstract)$/;
 
-/** The text with comments blanked out, every offset kept. */
-export function uncommented(text: string): string {
-  return text.replace(/(?<!\\)%[^\n]*/g, (c) => " ".repeat(c.length));
-}
 
 /** The environments found last, for the text they were found in: the ribbon asks again at every cursor move. */
 let found: { text: string; envs: Env[] } | null = null;
@@ -82,7 +79,7 @@ function readEnvironments(text: string): Env[] {
       const env: Env = { name, options: options?.[1] ?? "", begin: m.index, head: after + (options?.[0].length ?? 0), end: -1, tail: -1, parent: open[open.length - 1] ?? null };
       open.push(env);
       // Nothing inside verbatim is a command: on to its end.
-      if (VERBATIM.test(name)) {
+      if (VERBATIM_ENVIRONMENT.test(name)) {
         const close = code.indexOf(`\\end{${name}}`, after);
         if (close < 0) break;
         pattern.lastIndex = close;
