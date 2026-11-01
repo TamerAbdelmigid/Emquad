@@ -461,11 +461,14 @@
       // the first is scrolled to before it is looked at.
       const { pagesState } = await import("/src/features/editor/visual.ts");
       let marks = [];
+      // This compile's breaks, not those of a Layout compile before it, which may still be shown.
       await until("the page breaks from the compile", () => {
         buffers.run((v) => ((marks = v.state.field(pagesState).marks), true));
-        return marks.length > 0;
+        return marks.length === starts.length - 1;
       });
       buffers.run((v) => (v.dispatch({ effects: v.constructor.scrollIntoView(marks[0].at, { y: "center" }) }), true));
+      // Drawn scrolled before it is looked at, so a later break drawn before the scroll is not taken for it.
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const first = await until("a page break drawn", () => $(".cm-v-pagebreak"));
       await ok(
         first.getAttribute("aria-label") === "Page 2" && marks.length === starts.length - 1 && first.querySelector(".cm-v-pb-head")?.textContent === "Draft for review",
