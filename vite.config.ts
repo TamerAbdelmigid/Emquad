@@ -27,6 +27,8 @@ function woff2Only(): Plugin {
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [react(), woff2Only()],
+  // The small .woff and .ttf copies would otherwise be put into the CSS as data, out of the plugin's reach.
+  build: { assetsInlineLimit: (file: string) => (/\.(woff|ttf)$/.test(file) ? false : undefined) },
   // The spelling worker loads each dictionary only when it is chosen, which needs module workers.
   worker: { format: "es" as const },
 
