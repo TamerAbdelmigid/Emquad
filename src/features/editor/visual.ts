@@ -26,7 +26,8 @@ import { formulaAt } from "./equation";
 import type { PageChange } from "./trackChanges";
 import { latexPath } from "./latexPath";
 import { type ListEdit, enterInEmptyItem, indentItem, outdentItem, toggleList } from "./lists";
-import { alignmentAt, environments, setAlignment, uncommented } from "./blocks";
+import { alignmentAt, environments, setAlignment } from "./blocks";
+import { uncommented } from "./latexComments";
 import { fromOtherSide } from "./split";
 import type { Need } from "./formatting";
 

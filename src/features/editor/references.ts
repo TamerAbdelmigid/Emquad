@@ -9,6 +9,7 @@ import { type TextChange, plainWrapSafe } from "./formatting";
 import { outline } from "./latex";
 import { ensurePackage, escapeTex } from "./tableModel";
 import { documentStart } from "./visualModel";
+import { uncommented, withoutComments } from "./latexComments";
 
 export interface PickerItem {
   key: string;
@@ -82,7 +83,7 @@ export function linkProblem(text: string, from: number, to: number): string | nu
 export function hyperrefChange(text: string): TextChange | null {
   const found = ensurePackage(text, "hyperref");
   if (typeof found !== "object") return null;
-  const code = text.replace(/(?<!\\)%[^\n]*/g, (c) => " ".repeat(c.length));
+  const code = uncommented(text);
   const cleveref = /\\usepackage\s*(?:\[[^\]]*\])?\s*\{[^}]*\bcleveref\b[^}]*\}/.exec(code.slice(0, Math.max(0, code.indexOf("\\begin{document}"))));
   if (cleveref) return { from: cleveref.index, to: cleveref.index, insert: `\\usepackage{hyperref}${text.includes("\r\n") ? "\r\n" : "\n"}` };
   return { from: found.from, to: found.to ?? found.from, insert: found.insert };
@@ -112,7 +113,7 @@ const lineFrom = (text: string, line: number) => {
 function headingFrom(text: string, line: number): number {
   const from = lineFrom(text, line);
   const end = text.indexOf("\n", from) < 0 ? text.length : text.indexOf("\n", from);
-  const m = HEADING.exec(text.slice(from, end).replace(/(?<!\\)%.*$/, ""));
+  const m = HEADING.exec(withoutComments(text.slice(from, end)));
   return m && text.slice(from, from + m.index).trim() ? from + m.index : from;
 }
 

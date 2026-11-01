@@ -2,6 +2,7 @@
 // go, and the figure written for each. Pure.
 
 import { relativeTo, resolveFrom } from "../../shared/paths";
+import { withoutComments } from "./latexComments";
 
 /** The kinds of picture LaTeX shows, by extension. */
 export const PICTURE = /\.(png|jpe?g|pdf)$/i;
@@ -12,7 +13,7 @@ export const PICTURE = /\.(png|jpe?g|pdf)$/i;
  * alone; else figures/ beside the main file, named from the main file's folder.
  */
 export function pictureFolder(mainText: string, mainFolder: string): { dir: string; byName: boolean } {
-  const code = mainText.replace(/(?<!\\)%[^\n]*/g, "");
+  const code = withoutComments(mainText);
   const first = /\\graphicspath\s*\{\s*\{([^{}]*)\}/.exec(code)?.[1].trim();
   const dir = first ? resolveFrom(mainFolder, first) : null;
   if (dir !== null && first) return { dir: dir.replace(/\/$/, ""), byName: true };

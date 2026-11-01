@@ -8,6 +8,7 @@ import { applyFormula, formulaHere } from "./actions";
 import type { Formula, Placement } from "../features/editor/equation";
 import { STRUCTURES, SYMBOL_GROUPS, cleanFormula, preview, withNewLine } from "../features/editor/equationRibbon";
 import { typeset } from "../features/editor/inlineTex";
+import { hasComment } from "../features/editor/latexComments";
 
 /** MathLive, loaded when the editor first opens: it is large, and most sessions never need it. */
 let loading: Promise<typeof import("mathlive")> | null = null;
@@ -114,7 +115,7 @@ export function EquationDialog({ onClose }: { onClose: () => void }) {
         const commands = (t: string) => new Set([...t.matchAll(/\\([a-zA-Z]+)/g)].map((m) => m[1]));
         const kept = commands(cleanFormula(rewritten, was.tex));
         const lost = [...commands(was.tex)].filter((c) => !kept.has(c)).map((c) => `\\${c}`);
-        setRewrites([...(/(?<!\\)%/.test(was.tex) ? ["a comment"] : []), ...lost]);
+        setRewrites([...(hasComment(was.tex) ? ["a comment"] : []), ...lost]);
       }
       field.current = mf;
       setReady(true);

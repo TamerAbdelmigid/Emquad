@@ -1,5 +1,6 @@
 // References as a .bib file holds them: reading its entries, adding new ones without
 // duplicating any, making a key for a reference, and writing one from a form. Pure.
+import { withoutComments } from "./latexComments";
 
 /** One entry of a .bib file: its key, its kind ("article", "book" …), and where it is. */
 export interface Entry {
@@ -218,7 +219,7 @@ export function formatEntry(ref: Reference, key: string): string {
  * it out), in order: those \addbibresource names, then those of \bibliography.
  */
 export function namedBibs(text: string): string[] {
-  const code = text.replace(/(?<!\\)%[^\n]*/g, "");
+  const code = withoutComments(text);
   const resources = [...code.matchAll(/\\addbibresource\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}/g)].map((m) => m[1].trim());
   const listed = [...code.matchAll(/\\bibliography\s*\{([^}]+)\}/g)].flatMap((m) => m[1].split(",").map((b) => b.trim()));
   return [...resources, ...listed.filter(Boolean).map((b) => (b.toLowerCase().endsWith(".bib") ? b : `${b}.bib`))];

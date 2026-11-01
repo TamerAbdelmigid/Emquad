@@ -6,6 +6,7 @@
 // written already, and nothing else in the settings is moved or taken out. Pure.
 import { escapeTex, smallestChange } from "./tableModel";
 import { closingBrace, documentStart } from "./visualModel";
+import { COMMENT_START, uncommented, withoutComments } from "./latexComments";
 
 export interface Setup {
   /** "a4paper", "letterpaper" and the like, or "" for the class's own. */
@@ -53,7 +54,7 @@ function settings(text: string): { pre: string; code: string } | null {
   const begin = documentStart(text);
   if (begin < 0) return null;
   const pre = text.slice(0, begin);
-  const code = pre.replace(/(?<!\\)%[^\n]*/g, (c) => " ".repeat(c.length));
+  const code = uncommented(pre);
   return CLASS.test(code) ? { pre, code } : null;
 }
 
@@ -185,7 +186,7 @@ function setOption(options: string, which: (o: string) => boolean, value: string
 /** The document's text after its settings, with its comments taken out. */
 function bodyCode(text: string): string {
   const begin = documentStart(text);
-  return begin < 0 ? "" : text.slice(begin).replace(/(?<!\\)%[^\n]*/g, "");
+  return begin < 0 ? "" : withoutComments(text.slice(begin));
 }
 
 /**
@@ -195,7 +196,7 @@ function bodyCode(text: string): string {
 function cut(text: string, from: number, to: number): string {
   const lineStart = text.lastIndexOf("\n", from - 1) + 1;
   const lineEnd = text.indexOf("\n", to) < 0 ? text.length : text.indexOf("\n", to);
-  if (/^[ \t]*$/.test(text.slice(lineStart, from)) && /^[ \t]*(?:(?<!\\)%.*)?\r?$/.test(text.slice(to, lineEnd))) {
+  if (/^[ \t]*$/.test(text.slice(lineStart, from)) && new RegExp(String.raw`^[ \t]*(?:${COMMENT_START}.*)?\r?$`).test(text.slice(to, lineEnd))) {
     return text.slice(0, lineStart) + text.slice(Math.min(lineEnd + 1, text.length));
   }
   return text.slice(0, from) + text.slice(to);
@@ -226,7 +227,7 @@ function insertionPoint(code: string): number {
  */
 function pagesChange(start: string, setup: Setup): string | { error: string } {
   let pre = start;
-  const code = () => pre.replace(/(?<!\\)%[^\n]*/g, (c) => " ".repeat(c.length));
+  const code = () => uncommented(pre);
   const nl = pre.includes("\r\n") ? "\r\n" : "\n";
   const insertLines = (lines: string[], at = insertionPoint(code())) => {
     if (lines.length) pre = pre.slice(0, at) + lines.map((l) => l + nl).join("") + pre.slice(at);
@@ -318,7 +319,7 @@ function pagesChange(start: string, setup: Setup): string | { error: string } {
     ].sort((a, b) => b[0] - a[0]);
     if (f.fields.every(pageOnly) && f.fields.every((x) => x.kind === "foot" && (x.at === "C" || x.at === "R"))) {
       for (const [from, to] of cuts) rest = cut(rest, from, to);
-      const left = rest.replace(/(?<!\\)%[^\n]*/g, "");
+      const left = withoutComments(rest);
       if (!/\\(?:fancy|[lcr](?:head|foot)(?![a-zA-Z])|headrule|footrule)|\{fancyhdr\}/.test(left)) {
         pre = rest;
         if (!pageNumbers) insertLines(["\\pagestyle{empty}"]);
@@ -340,7 +341,7 @@ export function setupChange(text: string, setup: Setup): { from: number; to: num
   if (!was || !found) return null;
   const nl = text.includes("\r\n") ? "\r\n" : "\n";
   let pre = found.pre;
-  const code = () => pre.replace(/(?<!\\)%[^\n]*/g, (c) => " ".repeat(c.length));
+  const code = () => uncommented(pre);
   const insertLines = (lines: string[], at = insertionPoint(code())) => {
     if (lines.length) pre = pre.slice(0, at) + lines.map((l) => l + nl).join("") + pre.slice(at);
   };

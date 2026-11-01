@@ -6,6 +6,7 @@
 // hides those lines.
 import { type Env, environments, lineAlone, lineEnd, lineStart, paragraphLines } from "./blocks";
 import type { Need, TextChange } from "./formatting";
+import { hasComment } from "./latexComments";
 
 export type ListKind = "itemize" | "enumerate";
 
@@ -71,7 +72,7 @@ function readLists(text: string, envs: Env[]): List[] {
     // brackets, such as a description's term, is part of its words.
     for (const m of text.slice(env.head, env.end).matchAll(/\\item\b[ \t]?/g)) {
       const at = env.head + m.index;
-      if (inner.some((e) => e.begin < at && at < e.tail) || /(?<!\\)%/.test(text.slice(lineStart(text, at), at))) continue;
+      if (inner.some((e) => e.begin < at && at < e.tail) || hasComment(text.slice(lineStart(text, at), at))) continue;
       const line = lineStart(text, at);
       if (!/^[ \t]*$/.test(text.slice(line, at))) ok = false;
       items.push({ at, text: at + m[0].length, line, end: -1 });

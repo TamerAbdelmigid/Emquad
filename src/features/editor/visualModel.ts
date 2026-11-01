@@ -1,6 +1,7 @@
 // What visual mode shows differently from the plain source, worked out from the text alone.
 // The source is never changed: these are only instructions for drawing it.
 import { MATH_NAMES, mathForDrawing } from "./mathEnvironments";
+import { commentRanges, hasComment, uncommented, withoutComments } from "./latexComments";
 
 export type Piece =
   /**
@@ -157,7 +158,7 @@ function roman(n: number): string {
 export function documentStart(text: string): number {
   for (const m of text.matchAll(/\\begin\{document\}/g)) {
     const lineStart = text.lastIndexOf("\n", m.index - 1) + 1;
-    if (!/(?<!\\)%/.test(text.slice(lineStart, m.index))) return m.index;
+    if (!hasComment(text.slice(lineStart, m.index))) return m.index;
   }
   return -1;
 }
@@ -188,7 +189,7 @@ export function closingBrace(text: string, open: number): number {
 /** The rows of a table, from what is written between \begin{tabular}{...} and \end{tabular}. */
 export function tableRows(body: string): Row[] {
   const rows: Row[] = [];
-  const chunks = body.replace(/(?<!\\)%.*$/gm, "").split(/\\\\(?:\[[^\]]*\])?/);
+  const chunks = withoutComments(body).split(/\\\\(?:\[[^\]]*\])?/);
   for (let chunk of chunks) {
     let ruleAbove = false;
     for (let m = RULE.exec(chunk); m; m = RULE.exec(chunk)) {
@@ -266,7 +267,7 @@ export function visualPieces(text: string, selection: Range[], report?: { touche
   const free = (from: number, to: number) => taken.free(from, to);
 
   // Comments first: nothing inside one is a command.
-  for (const m of text.matchAll(/(?<!\\)%.*$/gm)) taken.add(m.index, m.index + m[0].length);
+  for (const c of commentRanges(text)) taken.add(c.from, c.to);
 
   const begin = documentStart(text);
   // The preamble is set-up, not content: folded away into one line, unless the cursor is in it.
@@ -287,7 +288,7 @@ export function visualPieces(text: string, selection: Range[], report?: { touche
 
   // Blocks of LaTeX the editor cannot draw: drawn whole, from the PDF, nothing inside them on its own.
   // Their ends are looked for outside comments.
-  const code = text.replace(/(?<!\\)%[^\n]*/g, (c) => " ".repeat(c.length));
+  const code = uncommented(text);
   for (const m of code.matchAll(DRAWN_FROM_PDF)) {
     const from = m.index;
     if (from < begin || !free(from, from + 1)) continue;
@@ -372,7 +373,7 @@ export function visualPieces(text: string, selection: Range[], report?: { touche
   // Commands of the document's own that take nothing, defined in its settings: drawn as what they print.
   if (begin > 0) {
     const defined = new Map<string, string>();
-    const settings = text.slice(0, begin).replace(/(?<!\\)%[^\n]*/g, (c) => " ".repeat(c.length));
+    const settings = uncommented(text.slice(0, begin));
     // Only those the document makes: one it redefines (\renewcommand) is LaTeX's own.
     for (const d of settings.matchAll(/\\(?:provide|new)command\*?\s*(?:\{\s*\\([a-zA-Z]+)\s*\}|\\([a-zA-Z]+))\s*\{/g)) {
       const open = d.index + d[0].length - 1;

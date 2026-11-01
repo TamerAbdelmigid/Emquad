@@ -5,6 +5,7 @@
 // Only tables that can be written back without loss are read. Anything else (a column type or
 // a rule this module does not model, a comment inside a cell, verbatim text) is reported as not
 // editable, so the editor shows it read-only and never rewrites it.
+import { COMMENT_START } from "./latexComments";
 
 export type Align = "l" | "c" | "r";
 
@@ -1292,7 +1293,7 @@ export function pasteCells(table: Table, r: number, c: number, texts: string[][]
 }
 
 /** Spaces, line ends and comments: what may stand between a box's braces and what is in it. */
-const GAP = String.raw`(?:\s|(?<!\\)%[^\n]*(?:\n|$))*`;
+const GAP = String.raw`(?:\s|${COMMENT_START}[^\n]*(?:\n|$))*`;
 const ARG = String.raw`\{[^{}]*\}${GAP}`;
 const OPT = String.raw`\[[^\]]*\]${GAP}`;
 /** A box command, with exactly the arguments it takes, whose last brace opens just before the end. */

@@ -1,7 +1,8 @@
 // Pictures and tables as the Picture tab and the Position menu see them: a figure or table
 // environment, which LaTeX places where it fits best (a float), and the width of the picture in
 // it as a share of the line. Pure: each function reads the text and gives the changes to make.
-import { type Env, environments, uncommented } from "./blocks";
+import { type Env, environments } from "./blocks";
+import { uncommented } from "./latexComments";
 import type { TextChange } from "./formatting";
 
 export interface FloatHere {

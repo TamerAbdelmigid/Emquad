@@ -1,6 +1,7 @@
 // How citations and the list of references look: the BibTeX style a document names, in the
 // words a Word user would choose them by. Pure.
 import { documentStart } from "./visualModel";
+import { uncommented, withoutComments } from "./latexComments";
 
 export interface Style {
   id: string;
@@ -26,7 +27,7 @@ const STYLE_LINE = /\\bibliographystyle\s*\{([^}]*)\}/;
 
 /** The style a document names now: one of `STYLES`, "other" for a style not among them, or "" for none. */
 export function readStyle(text: string): string {
-  const code = text.replace(/(?<!\\)%[^\n]*/g, "");
+  const code = withoutComments(text);
   const bst = STYLE_LINE.exec(code)?.[1].trim();
   if (bst === undefined) return "";
   return STYLES.find((s) => s.bst === bst)?.id ?? "other";
@@ -41,7 +42,7 @@ export function readStyle(text: string): string {
 export function styleChanges(text: string, id: string): { from: number; to?: number; insert: string }[] | { error: string } {
   const style = STYLES.find((s) => s.id === id);
   if (!style) return { error: "That style is not one Emquad knows." };
-  const code = text.replace(/(?<!\\)%[^\n]*/g, (c) => " ".repeat(c.length));
+  const code = uncommented(text);
   if (/\\usepackage\s*(?:\[[^\]]*\])?\s*\{[^}]*\bbiblatex\b/.test(code)) {
     return { error: "This document uses biblatex, whose style is set in the options of \\usepackage{biblatex}." };
   }
@@ -79,7 +80,7 @@ export function styleChanges(text: string, id: string): { from: number; to?: num
  * running text instead, and biblatex cites best with \autocite.
  */
 export function citeCommand(text: string): string {
-  const code = text.replace(/(?<!\\)%[^\n]*/g, "");
+  const code = withoutComments(text);
   const begin = documentStart(code);
   const preamble = begin >= 0 ? code.slice(0, begin) : code;
   if (/\\usepackage\s*(?:\[[^\]]*\])?\s*\{[^}]*\bbiblatex\b/.test(preamble)) return "autocite";

@@ -5,6 +5,7 @@
 // the page view hides them as it hides a list's.
 import type { TextChange } from "./formatting";
 import { documentStart } from "./visualModel";
+import { uncommented } from "./latexComments";
 
 export interface Env {
   name: string;
@@ -30,10 +31,6 @@ export type Alignment = "left" | "center" | "right" | "justify";
 export type BlockStyle = "quote" | "abstract";
 const STYLE_ENVS = /^(?:quote|quotation|abstract)$/;
 
-/** The text with comments blanked out, every offset kept. */
-export function uncommented(text: string): string {
-  return text.replace(/(?<!\\)%[^\n]*/g, (c) => " ".repeat(c.length));
-}
 
 /** The environments found last, for the text they were found in: the ribbon asks again at every cursor move. */
 let found: { text: string; envs: Env[] } | null = null;

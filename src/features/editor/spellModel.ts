@@ -3,6 +3,7 @@
 // are left out.
 import { MATH_NAMES } from "./mathEnvironments";
 import { closingBrace } from "./visualModel";
+import { commentRanges } from "./latexComments";
 
 export interface Word {
   from: number;
@@ -60,7 +61,7 @@ function proseOnly(text: string): string {
   };
   const current = () => (joined ??= chars.join(""));
 
-  for (const m of text.matchAll(/(?<!\\)%.*$/gm)) blank(m.index, m.index + m[0].length);
+  for (const c of commentRanges(text)) blank(c.from, c.to);
 
   // The preamble is set-up. Its title is the one part a reader sees.
   const begin = text.indexOf("\\begin{document}");
