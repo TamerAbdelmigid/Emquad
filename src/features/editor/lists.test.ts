@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type ListEdit, applyChanges, backspaceAtItemStart, enterInEmptyItem, indentItem, listAt, numberingAt, outdentItem, setNumbering, toggleList } from "./lists";
+import { type ListEdit, applyChanges, enterInEmptyItem, indentItem, listAt, numberingAt, outdentItem, setNumbering, toggleList } from "./lists";
 import { enumLabel, visualPieces } from "./visualModel";
 
 const DOC = (body: string) => `\\documentclass{article}\n\\begin{document}\n${body}\n\\end{document}`;
@@ -56,7 +56,7 @@ describe("the Bullets and Numbering buttons", () => {
 
   it("make the middle item of a numbered list a paragraph, the items after it numbered on", () => {
     const text = DOC("\\begin{enumerate}[label=\\alph*)]\n  \\item a\n  \\item b\n  \\item c\n\\end{enumerate}");
-    const edit = backspaceAtItemStart(text, text.indexOf("b\n"));
+    const edit = outdentItem(text, text.indexOf("b\n"), true);
     expect(body(after(text, edit))).toBe("\\begin{enumerate}[label=\\alph*)]\n  \\item a\n\\end{enumerate}\n|b\n\\begin{enumerate}[label=\\alph*),resume]\n  \\item c\n\\end{enumerate}");
     expect(edit?.needs?.map((n) => n.name)).toEqual(["enumitem"]);
   });
@@ -130,7 +130,7 @@ describe("what the review found", () => {
 
   it("a description item's term is part of its words: Enter on it is not an empty item, Backspace keeps it", () => {
     expect(enterInEmptyItem(DESC, DESC.indexOf("[Apples] ") + 9)).toBeNull();
-    const out = after(DESC, backspaceAtItemStart(DESC, DESC.indexOf("[Pears]")));
+    const out = after(DESC, outdentItem(DESC, DESC.indexOf("[Pears]"), true));
     expect(body(out)).toBe("\\begin{description}\n  \\item[Apples] \n\\end{description}\n|[Pears] are green");
   });
 
@@ -217,10 +217,9 @@ describe("Enter and Backspace in a list, as in a word processor", () => {
 
   it("Backspace at the start of an item makes it a paragraph, even the first, and keeps the rest a list", () => {
     const text = DOC("\\begin{itemize}\n  \\item one\n  \\item two\n\\end{itemize}");
-    const first = after(text, backspaceAtItemStart(text, text.indexOf("one")));
+    const first = after(text, outdentItem(text, text.indexOf("one"), true));
     expect(body(first)).toBe("|one\n\\begin{itemize}\n  \\item two\n\\end{itemize}");
-    const second = after(text, backspaceAtItemStart(text, text.indexOf("two")));
+    const second = after(text, outdentItem(text, text.indexOf("two"), true));
     expect(body(second)).toBe("\\begin{itemize}\n  \\item one\n\\end{itemize}\n|two");
-    expect(backspaceAtItemStart(text, text.indexOf("two") + 1)).toBeNull();
   });
 });

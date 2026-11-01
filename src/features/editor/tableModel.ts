@@ -992,16 +992,6 @@ export function setAlign(table: Table, block: Rect, align: Align): Table {
 
 export const hasBorders = (t: Table) => t.vrules.some(Boolean) || t.hrules.some((r) => r.kind !== "none");
 
-/** Draw every border, or none if there are any now. */
-export function toggleBorders(table: Table): Table {
-  const t = copy(table);
-  const on = !hasBorders(t);
-  t.vrules = t.vrules.map(() => on);
-  t.hrules = t.hrules.map((rule): Rule => ({ kind: on ? "hline" : "none", ...extrasOf(rule) }));
-  // A hand-written description keeps its alignment and takes the table's new bars.
-  return fixRules(respec(t));
-}
-
 /**
  * Give cells with a description of their own the bars the table now has beside them: every
  * such cell, or only those on vertical boundary `only`.
@@ -1955,29 +1945,6 @@ export function smallestChange(before: string, after: string, offset = 0): Chang
 // ---------- text going into cells ----------
 
 /**
- * A bare & or % typed in a cell means the character, so it is written the way LaTeX prints
- * it. Inside mathematics an & is left alone: there it separates the columns of a matrix.
- */
-export function escapeTyped(value: string): string {
-  let out = "";
-  let math = false;
-  for (let i = 0; i < value.length; i++) {
-    const ch = value[i];
-    if (ch === "\\") {
-      const next = value[i + 1] ?? "";
-      if (next === "(" || next === "[") math = true;
-      if (next === ")" || next === "]") math = false;
-      out += ch + next;
-      i++;
-      continue;
-    }
-    if (ch === "$") math = !math;
-    out += ch === "%" || (ch === "&" && !math) ? `\\${ch}` : ch;
-  }
-  return out;
-}
-
-/**
  * Commands with an argument that is text to be read, not a name, a number or a formula, and
  * which of their braced arguments that is. It is always their last.
  */
@@ -2265,11 +2232,6 @@ function looseBreaks(written: string): number {
     else if (ch === "}") groups.pop();
   }
   return count;
-}
-
-/** Whether text can be a caption, or a cell, as it stands (see `cellProblem`). */
-export function soundCaption(caption: string, before = ""): boolean {
-  return cellProblem(caption, before) === null;
 }
 
 /**
