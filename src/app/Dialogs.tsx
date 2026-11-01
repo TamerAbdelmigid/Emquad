@@ -976,7 +976,7 @@ export function SettingsDialog({ onClose, firstRun = false }: { onClose: () => v
                     <label className="ck" key={c.id}>
                       <input id={`eng-${c.id}`} type="radio" name="engine" checked={engine === c.id} disabled={missing && engine !== c.id} onChange={() => setEngine(c.id)} />
                       <span>{c.label}</span>
-                      <small>{missing ? "not found on this computer" : c.note}</small>
+                      <small>{!missing ? c.note : c.needs === "latexmk" && engines?.latexmkNeedsPerl ? "needs Perl, which is not on this computer" : "not found on this computer"}</small>
                     </label>
                   );
                 })}

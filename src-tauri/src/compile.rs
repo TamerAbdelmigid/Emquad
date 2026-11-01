@@ -88,29 +88,60 @@ impl Engine for Latexmk {
     }
 }
 
-/// Look for an executable in a set of extra folders first, then on PATH.
-pub fn find_exe(name: &str, extra_dirs: &[PathBuf]) -> Option<PathBuf> {
-    let file = if cfg!(windows) {
+fn exe_name(name: &str) -> String {
+    if cfg!(windows) {
         format!("{name}.exe")
     } else {
         name.to_string()
-    };
-    let path_dirs = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .unwrap_or_default();
-    extra_dirs
-        .iter()
-        .chain(path_dirs.iter())
-        .map(|d| d.join(&file))
-        .find(|p| p.is_file())
+    }
 }
 
-/// Which compilers can be used on this computer.
-pub fn available(sidecar_dirs: &[PathBuf]) -> (bool, bool) {
-    (
-        find_exe("tectonic", sidecar_dirs).is_some(),
-        find_exe("latexmk", &[]).is_some(),
-    )
+fn path_dirs() -> Vec<PathBuf> {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default()
+}
+
+/// The first of `dirs` that holds the program `name`.
+fn find_in(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    let file = exe_name(name);
+    dirs.iter().map(|d| d.join(&file)).find(|p| p.is_file())
+}
+
+/// Look for an executable in a set of extra folders first, then on PATH.
+pub fn find_exe(name: &str, extra_dirs: &[PathBuf]) -> Option<PathBuf> {
+    find_in(name, &[extra_dirs, &path_dirs()].concat())
+}
+
+/// Why there is no latexmk to compile with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NoLatexmk {
+    Missing,
+    /// MiKTeX's latexmk is there, but no Perl to run it.
+    NeedsPerl,
+}
+
+/// The latexmk in `dirs` that can run. MiKTeX's latexmk.exe runs the latexmk Perl script with
+/// a Perl found on PATH, and stops at once without one; TeX Live brings its own Perl.
+fn latexmk_in(dirs: &[PathBuf]) -> std::result::Result<PathBuf, NoLatexmk> {
+    let exe = find_in("latexmk", dirs).ok_or(NoLatexmk::Missing)?;
+    let miktex = exe
+        .parent()
+        .is_some_and(|d| d.join(exe_name("initexmf")).is_file());
+    if miktex && find_in("perl", dirs).is_none() {
+        return Err(NoLatexmk::NeedsPerl);
+    }
+    Ok(exe)
+}
+
+/// The system latexmk that can run, found on PATH.
+pub fn find_latexmk() -> std::result::Result<PathBuf, NoLatexmk> {
+    latexmk_in(&path_dirs())
+}
+
+/// Which compilers can be used on this computer: Tectonic, and latexmk or why not.
+pub fn available(sidecar_dirs: &[PathBuf]) -> (bool, std::result::Result<PathBuf, NoLatexmk>) {
+    (find_exe("tectonic", sidecar_dirs).is_some(), find_latexmk())
 }
 
 /// Choose the engine for a project. "auto" prefers the bundled Tectonic and falls back to a
@@ -119,17 +150,21 @@ pub fn available(sidecar_dirs: &[PathBuf]) -> (bool, bool) {
 pub fn pick_engine(preference: &str, sidecar_dirs: &[PathBuf]) -> Result<Box<dyn Engine>> {
     let tectonic =
         || find_exe("tectonic", sidecar_dirs).map(|p| Box::new(Tectonic(p)) as Box<dyn Engine>);
-    let latexmk = || find_exe("latexmk", &[]).map(|p| Box::new(Latexmk(p)) as Box<dyn Engine>);
+    let latexmk = find_latexmk().map(|p| Box::new(Latexmk(p)) as Box<dyn Engine>);
     let missing = |message: &str| Error::app("no_engine", message);
-    match preference {
-        "tectonic" => tectonic().ok_or_else(|| {
+    match (preference, latexmk) {
+        ("tectonic", _) => tectonic().ok_or_else(|| {
             missing("This project is set to use Tectonic, but Emquad's bundled compiler is missing. Reinstall Emquad or choose another compiler in Settings.")
         }),
-        "latexmk" => latexmk().ok_or_else(|| {
-            missing("This project is set to use latexmk, but none was found on this computer. Install a TeX distribution or choose another compiler in Settings.")
-        }),
-        _ => tectonic().or_else(latexmk).ok_or_else(|| {
-            missing("No LaTeX compiler was found. Emquad's bundled compiler is missing and there is no latexmk on this computer.")
+        ("latexmk", Ok(engine)) => Ok(engine),
+        ("latexmk", Err(NoLatexmk::Missing)) => Err(missing(
+            "This project is set to use latexmk, but none was found on this computer. Install a TeX distribution or choose another compiler in Settings.",
+        )),
+        ("latexmk", Err(NoLatexmk::NeedsPerl)) => Err(missing(
+            "This project is set to use latexmk, which MiKTeX runs with Perl, and Perl was not found on this computer. Install Perl, for example Strawberry Perl, or choose another compiler in Settings.",
+        )),
+        (_, latexmk) => tectonic().or(latexmk.ok()).ok_or_else(|| {
+            missing("No LaTeX compiler was found. Emquad's bundled compiler is missing and there is no latexmk on this computer that can run.")
         }),
     }
 }
@@ -489,6 +524,44 @@ mod tests {
                 "main.tex"
             )
             .is_empty()
+        );
+    }
+
+    /// A folder holding empty files with these program names, as `find_in` looks for them.
+    fn programs(names: &[&str]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for name in names {
+            fs::write(dir.path().join(exe_name(name)), b"").unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn miktex_latexmk_without_perl_needs_perl_and_with_it_can_run() {
+        let miktex = programs(&["latexmk", "initexmf"]);
+        let perl = programs(&["perl"]);
+        assert_eq!(
+            latexmk_in(&[miktex.path().to_path_buf()]),
+            Err(NoLatexmk::NeedsPerl)
+        );
+        let with_perl = [miktex.path().to_path_buf(), perl.path().to_path_buf()];
+        assert_eq!(
+            latexmk_in(&with_perl),
+            Ok(miktex.path().join(exe_name("latexmk")))
+        );
+    }
+
+    #[test]
+    fn tex_live_latexmk_runs_without_a_perl_on_path_and_none_is_missing() {
+        let tex_live = programs(&["latexmk", "runscript"]);
+        assert_eq!(
+            latexmk_in(&[tex_live.path().to_path_buf()]),
+            Ok(tex_live.path().join(exe_name("latexmk")))
+        );
+        let empty = programs(&[]);
+        assert_eq!(
+            latexmk_in(&[empty.path().to_path_buf()]),
+            Err(NoLatexmk::Missing)
         );
     }
 }

@@ -6,6 +6,10 @@ export type Engines = {
  */
 tectonic: boolean, 
 /**
- * A latexmk from a TeX distribution is on this computer.
+ * A latexmk from a TeX distribution is on this computer, and can run.
  */
-latexmk: boolean, };
+latexmk: boolean, 
+/**
+ * MiKTeX's latexmk is on this computer, but no Perl to run it.
+ */
+latexmkNeedsPerl: boolean, };
