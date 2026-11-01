@@ -91,7 +91,7 @@ export function App() {
     const here = getCurrentWebviewWindow();
     const listen = here.listen.bind(here);
     const off = [
-      listen<string>("compile://log", (e) => logLine(e.payload)),
+      listen<string[]>("compile://log", (e) => logLines(e.payload)),
       listen<string[]>("project://changed", (e) => void act.filesChangedOnDisk(e.payload)),
       listen<string>("app://open-bundle", (e) => setStartupBundle(e.payload)),
       listen<string>("lsp://message", (e) => lspReceive(e.payload)),
@@ -683,8 +683,10 @@ function withoutBusyFields(state: State): Omit<State, "cursor" | "log"> {
 
 /** Lines of the compile log not yet shown: added together once per frame, not one at a time. */
 let pendingLog: string[] = [];
-function logLine(line: string) {
-  if (pendingLog.push(line) > 1) return;
+function logLines(lines: string[]) {
+  const waiting = pendingLog.length > 0;
+  pendingLog.push(...lines);
+  if (waiting || !pendingLog.length) return;
   requestAnimationFrame(() => {
     const lines = pendingLog;
     pendingLog = [];

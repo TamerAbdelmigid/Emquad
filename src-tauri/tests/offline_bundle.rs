@@ -21,7 +21,7 @@ fn a_bundle_with_its_packages_compiles_offline_from_the_projects_own_store() {
     let tmp = tempfile::tempdir().unwrap();
     let a = Project::create(&tmp.path().join("a"), "paper", "article").unwrap();
     let running = Arc::new(Mutex::new(None));
-    let quiet = |_: &str| {};
+    let quiet = |_: &[String]| {};
 
     // The sender compiles once, fetching whatever the document needs.
     let first = compile::run(&a, &engine, &running, &quiet).unwrap();

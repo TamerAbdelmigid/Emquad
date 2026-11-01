@@ -1003,8 +1003,8 @@ pub fn compile_run(
         .unwrap_or_else(|e| e.into_inner());
     let engine = compile::pick_engine(&project.info.engine, &state.sidecar_dirs)?;
     let _ = app.emit_to(window.label(), "compile://started", engine.name());
-    let on_log = |line: &str| {
-        let _ = app.emit_to(window.label(), "compile://log", line);
+    let on_log = |lines: &[String]| {
+        let _ = app.emit_to(window.label(), "compile://log", lines);
     };
     let output = compile::run(&project, engine.as_ref(), &session.compile_pid, &on_log)?;
     Ok(output)
