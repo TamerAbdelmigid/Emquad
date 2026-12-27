@@ -43,7 +43,7 @@ export function withChanges(text: string, changes: Change[]): string {
 
 /** Whether a text defines the command `name`. */
 export const definesCommand = (text: string, name: string): boolean =>
-  new RegExp(`\\\\(?:(?:re|provide)?newcommand|(?:New|Renew|Provide|Declare)[A-Za-z]+|[egx]?def|let|newcount|newlength|newsavebox|newif)\\*?\\s*\\{?\\s*\\\\${name}(?![A-Za-z@])`).test(text);
+  new RegExp(`\\\\(?:(?:re)?newcommand|providecommand|(?:New|Renew|Provide|Declare)[A-Za-z]+|[egx]?def|let|newcount|newdimen|newskip|newtoks|newlength|newsavebox|newif)\\*?\\s*\\{?\\s*\\\\${name}(?![A-Za-z@])`).test(text);
 
 /**
  * The lines, from 1, where a name that was renamed is still used: the language server knows only

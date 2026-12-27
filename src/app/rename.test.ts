@@ -13,11 +13,14 @@ const raced = new Set<string>();
 const refused = new Set<string>();
 /** What happens while the snapshot is taken. */
 let meanwhile: () => void = () => {};
+/** What a write waits for first. */
+let slow: () => Promise<void> = async () => {};
 vi.mock("../ipc/api", async (original) => {
   const real = await original<typeof import("../ipc/api")>();
   const fake: Record<string, unknown> = {
     fileRead: async (path: string) => ({ text: disk.get(path) ?? null }),
     fileSave: async (_root: string, path: string, text: string, was: string) => {
+      await slow();
       if (refused.has(path)) throw { code: "read_only", message: `${path} is marked read-only.` };
       if (raced.delete(path)) disk.set(path, "theirs\n");
       if (disk.get(path) !== was) return false;
@@ -43,7 +46,7 @@ vi.mock("../features/editor/lsp", async (original) => ({
   renameEdits: async (_view: unknown, _at: number, name: string) => answer(name),
 }));
 
-const { renameEverywhere } = await import("./actions");
+const { renameEverywhere, saveAll } = await import("./actions");
 const { buffers } = await import("../features/editor/buffers");
 const { store } = await import("../state/store");
 
@@ -64,6 +67,7 @@ describe("renaming everywhere", () => {
     raced.clear();
     refused.clear();
     meanwhile = () => {};
+    slow = async () => {};
     buffers.closeAll();
     for (const [path, text] of [["main.tex", "\\label{old}\n"], ["open.tex", "\\ref{old}\n"], ["a.tex", "\\ref{old}\r\n"], ["b.tex", "x\n\\ref{old}\n"]]) disk.set(path, text);
     for (const path of ["main.tex", "open.tex"]) buffers.open(path, disk.get(path)!);
@@ -119,6 +123,16 @@ describe("renaming everywhere", () => {
     };
     await rename("new");
     expect([disk.get("a.tex"), buffers.text("a.tex"), buffers.unsaved("a.tex")]).toEqual(["\\ref{new}\r\n", "\\ref{new}\n", false]);
+  });
+
+  it("is finished before the project can be left", async () => {
+    let going: Promise<boolean> | null = null;
+    slow = async () => {
+      going ??= saveAll().then(() => disk.get("b.tex") === "x\n\\ref{new}\n");
+      await new Promise((r) => setTimeout(r, 5));
+    };
+    await rename("new");
+    expect(await going).toBe(true);
   });
 
   it("says where the old name is still used", async () => {

@@ -811,6 +811,9 @@ export async function saveAll(): Promise<boolean> {
   for (const tab of store().tabs.filter((t) => t.dirty)) {
     if (!(await save(tab.path))) return false;
   }
+  // A name being changed in several files is written whole before anything else, such as going to
+  // another project, which would leave it half done.
+  await saving;
   return true;
 }
 

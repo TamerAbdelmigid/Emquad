@@ -39,6 +39,8 @@ describe("what is left of a renamed name", () => {
   it("a command counts as the document's own when it is defined there", () => {
     expect(definesCommand("\\newcommand{\\eps}{x}", "eps")).toBe(true);
     expect(definesCommand("\\DeclareMathOperator*{\\eps}{x}", "eps")).toBe(true);
+    expect(definesCommand("\\providecommand{\\eps}{x}", "eps")).toBe(true);
+    expect(definesCommand("\\newdimen\\eps", "eps")).toBe(true);
     expect(definesCommand("\\def\\epsilon{x} \\eps", "eps")).toBe(false);
   });
 });

@@ -58,6 +58,8 @@ describe("when the window cannot be drawn", () => {
     expect(await screen.findByText("Which version should be kept?")).toBeTruthy();
     expect(saved).toEqual(["xone\n"]);
     expect(buffers.text("a.tex")).toBe("xone\n");
+    // Not now: an unanswered question would hold every later save.
+    store().ask!.resolve(null);
   });
 });
 
