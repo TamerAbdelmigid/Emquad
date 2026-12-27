@@ -96,15 +96,12 @@ body[data-changes="closed"] .work{grid-template-columns:50px 244px minmax(0,1.08
 .sfoot b{font-weight:500;color:var(--scr-tx)}
 
 .pdf{position:relative;display:flex;flex-direction:column;min-height:0}
-.sync{position:absolute;left:-20px;top:150px;z-index:2;display:flex;flex-direction:column;gap:4px;padding:3px;border-radius:17px;background:var(--on-bg);box-shadow:0 2px 0 var(--on-edge),0 6px 14px rgba(0,0,0,.25)}
-.sync button{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;color:var(--on-tx)}
-.sync button:hover{background:#34373D}
 .phead{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:9px 12px}
 .split{display:flex}
 .split .btn:first-child{border-radius:9px 0 0 9px;padding-right:12px}
 .split .btn:last-child{border-radius:0 9px 9px 0;padding:0 8px;margin-left:1px}
 .phead .r{margin-left:auto;display:flex;align-items:center;gap:4px;font:500 12px/1 var(--mono)}
-.pgbox{min-width:30px;height:26px;padding:0 8px;border-radius:6px;background:var(--card);box-shadow:inset 0 0 0 1px var(--edge-b);display:grid;place-items:center}
+.pgbox{width:44px;height:26px;padding:0 4px;border:0;border-radius:6px;background:var(--card);box-shadow:inset 0 0 0 1px var(--edge-b);color:inherit;font:inherit;text-align:center}
 .ruler{height:13px;margin:0 16px;border-bottom:1px solid var(--tick2);background:repeating-linear-gradient(90deg,var(--tick2) 0 1px,transparent 1px 72px) bottom/100% 100% no-repeat,repeating-linear-gradient(90deg,var(--tick) 0 1px,transparent 1px 12px) bottom/100% 5px no-repeat}
 .stage{flex:1;min-height:0;overflow:auto;scrollbar-width:thin;display:grid;place-items:start center;padding:14px 14px 16px}
 .crop{width:100%;max-width:min(600px,calc((100vh - 196px)/1.38 + 28px));padding:14px;--c:var(--tick3);background:
@@ -193,7 +190,7 @@ body[data-changes="closed"] .chg-full{display:none}
 }
 @media (max-width:900px){
   .work,body[data-changes="closed"] .work,.hist{grid-template-columns:minmax(0,1fr)}
-  .rail{flex-direction:row;padding:6px 10px} .sync{display:none} .tr{flex-wrap:wrap;justify-content:flex-start}
+  .rail{flex-direction:row;padding:6px 10px} .tr{flex-wrap:wrap;justify-content:flex-start}
 }
 
 dialog{width:calc(100% - 32px);max-width:540px;padding:26px;border:0;background:var(--dlg-bg);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur);color:var(--tx);font-family:var(--ui);border-radius:18px;box-shadow:0 0 0 1px var(--edge-d),0 40px 100px rgba(0,0,0,.45)}

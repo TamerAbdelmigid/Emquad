@@ -16,7 +16,8 @@ import { changesOnPage } from "../features/editor/trackChanges";
 import { bodyProblem, commandProblem, compiledLines, defineCommand, myCommands, packagesExplained, replaceable } from "../features/editor/bridge";
 import { openPdf } from "../shared/pdf";
 import { countWords } from "../features/editor/spellModel";
-import type { BuildOutput, Diagnostic } from "../ipc/api";
+import type { PDFDocumentProxy } from "pdfjs-dist";
+import type { BuildOutput, Diagnostic, PdfRect } from "../ipc/api";
 import type { TreeNode } from "../ipc/bindings/TreeNode";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { buffers } from "../features/editor/buffers";
@@ -26,6 +27,10 @@ import { type Comment, type OpenedProject, WORKING, api, errorOf } from "../ipc/
 import { choose, confirm, pick, prompt, store } from "../state/store";
 import type { Layout } from "../state/store";
 import { coalesced } from "./coalesced";
+import { setMacros } from "../features/editor/inlineTex";
+import { ownMacros, settingsFiles } from "../features/editor/ownMacros";
+import { type BlockPicture } from "../features/editor/visual";
+import { pdfUrl, pictureUrl } from "../shared/picture";
 import { withoutComments } from "../features/editor/latexComments";
 
 /** Run an action and show any failure to the user instead of losing it. */
@@ -124,6 +129,7 @@ async function enter(opened: OpenedProject) {
     filesOpen: remembered.filesOpen !== false,
     closedFolders: Array.isArray(remembered.closedFolders) ? remembered.closedFolders.filter((p) => typeof p === "string") : [],
   });
+  await refreshMacros();
   // Opened without being shown one after another, so that each is still where it was left when it is.
   for (const path of wanted.filter(Boolean)) {
     await openFile(path, undefined, true, false);
@@ -144,7 +150,7 @@ async function enter(opened: OpenedProject) {
     void api
       .enginesAvailable()
       .then((engines) => {
-        if (engines.tectonic && store().root === opened.root) void compile();
+        if (engines.tectonic && store().root === opened.root) void compile({ alone: null });
       })
       .catch(() => {});
   }
@@ -528,11 +534,40 @@ export const refreshIndex = coalesced(() =>
     const index = await api.projectIndex();
     const before = store().index;
     store().set({ index });
+    // A file the document reads now, or no longer does, is drawn from another PDF.
+    const apart = JSON.stringify(before.apart) !== JSON.stringify(index.apart);
+    if (apart) buffers.newPdf();
+    const own = await refreshMacros();
     // Visual mode names references from the index, so it is redrawn when they changed.
     const changed = (pick: (i: typeof index) => unknown) => JSON.stringify(pick(before)) !== JSON.stringify(pick(index));
-    if (changed((i) => i.citations) || changed((i) => i.citeKeys) || changed((i) => i.labels) || changed((i) => i.labelNumbers)) buffers.redrawVisual();
+    if (changed((i) => i.citations) || changed((i) => i.citeKeys) || changed((i) => i.labels) || changed((i) => i.labelNumbers) || own) buffers.redrawVisual();
   }),
 );
+
+/**
+ * Read the commands of the document's own again, from the settings of its main file and the
+ * project's files those take in, for formulas to be drawn with. Whether they changed.
+ */
+async function refreshMacros(): Promise<boolean> {
+  const main = store().info?.mainFile;
+  if (!main) return setMacros({});
+  const read = async (path: string) => buffers.text(path) ?? (await api.fileRead(path).catch(() => null))?.text ?? "";
+  const files = new Map(projectFiles().map((p) => [p.toLowerCase(), p]));
+  const base = main.includes("/") ? main.slice(0, main.lastIndexOf("/") + 1) : "";
+  const done = new Set([main]);
+  const collect = async (path: string, depth: number): Promise<Record<string, string>> => {
+    const text = await read(path);
+    const taken: Record<string, string> = {};
+    for (const name of depth < 3 ? settingsFiles(text) : []) {
+      const found = files.get((resolveFrom(base, name) ?? "").toLowerCase());
+      if (!found || done.has(found)) continue;
+      done.add(found);
+      Object.assign(taken, await collect(found, depth + 1));
+    }
+    return { ...taken, ...ownMacros(text) };
+  };
+  return setMacros(await collect(main, 0));
+}
 
 
 /** Count bundles waiting for review, for the History badge. Counting must not start a review. */
@@ -733,6 +768,7 @@ async function relocateEntry(path: string, target: string) {
       store().set({ info: await api.projectSetMain(moved(s.info.mainFile)) });
     }
     await refreshComments();
+    void refreshIndex();
     void persistUi();
   });
 }
@@ -746,6 +782,7 @@ export async function deleteEntry(path: string) {
     s.tabs.filter((t) => gone(t.path)).forEach((t) => buffers.close(t.path));
     const tabs = s.tabs.filter((t) => !gone(t.path));
     s.set({ tree, tabs, active: s.active && gone(s.active) ? (tabs[0]?.path ?? null) : s.active });
+    if (s.alone && gone(s.alone)) showDocument();
     void persistUi();
   });
 }
@@ -765,6 +802,8 @@ export function toggleFolder(path: string) {
 
 export async function setMainFile(path: string) {
   await guard(async () => store().set({ info: await api.projectSetMain(path) }));
+  // Which files the document reads goes by it.
+  void refreshIndex();
 }
 
 /** Files changed outside the app: reload clean buffers, leave edited ones alone. */
@@ -1006,6 +1045,11 @@ export async function applyFix(fix: Fix) {
     }
     await compile();
   });
+}
+
+/** Open a link in the PDF, in the browser or the mail program, once the user has seen where it goes. */
+export async function openLink(url: string) {
+  if (await confirm("Open this link?", url, "Open")) await guard(() => api.linkOpen(url));
 }
 
 export async function jumpToPdf() {
@@ -1436,13 +1480,63 @@ const blockPictures = new Map<string, Promise<string | null>>();
 let blockPdf: { version: number; task: Promise<Awaited<ReturnType<typeof openPdf>>> } | null = null;
 
 /**
+ * A block of LaTeX, `source` beginning on line `line` of the file on screen, as it prints: from
+ * the last compile's PDF, or for a file the document does not read, from the picture there is of
+ * that file.
+ */
+export async function blockPicture(source: string, line: number): Promise<BlockPicture> {
+  const alone = compileTarget();
+  if (alone) return drawingOf(alone, source, line);
+  const url = await printedBlock(source, line);
+  return { url, note: url ? "As it printed in the last compile." : "Drawn as it prints after the next compile." };
+}
+
+/** The same, for the file `path`, which the document does not read. */
+async function drawingOf(path: string, source: string, line: number): Promise<BlockPicture> {
+  const action = { label: "Compile this file", run: () => void compile({ alone: path }) };
+  const found = await api.drawingFind(path).catch(() => null);
+  if (!found) return { url: null, note: "The document does not read this file, so compiling the document does not draw it.", action };
+  const text = buffers.text(path) ?? "";
+  const changed = found.outdated || buffers.unsaved(path);
+  const name = /^\\begin\{[^}]*\}/.exec(source)?.[0] ?? source;
+  let url: string | null = null;
+  if (withoutComments(text).split(name).length === 2) {
+    // The only drawing in the file: the whole of its picture.
+    url = (await (found.file ? pictureUrl(found.file, 1, true) : api.pdfRead(path).then((bytes) => pdfUrl(new Uint8Array(bytes), 1, true))).catch(() => null))?.url ?? null;
+  } else if (!found.file && !changed) {
+    const rect = await api.synctexBlock(path, line, line + source.split("\n").length - 1, path).catch(() => null);
+    if (rect) {
+      const task = await openPdf(new Uint8Array(await api.pdfRead(path)));
+      url = await cropped(await task.promise, rect).catch(() => null);
+      void task.destroy();
+    }
+  }
+  if (!url) return { url, note: found.file ? `${found.file} shows this file whole. Compile the file to see each drawing in its place.` : "This drawing has changed since the file was last compiled.", action };
+  const from = found.file ? `From ${found.file}` : "As it printed when this file was last compiled";
+  return changed ? { url, note: `${from}. The file has changed since.`, action } : { url, note: `${from}.` };
+}
+
+/** A place on a page of a PDF as a picture's address, with a little room around it. */
+async function cropped(doc: PDFDocumentProxy, rect: PdfRect): Promise<string> {
+  const page = await doc.getPage(rect.page);
+  const scale = 2;
+  const pad = 4;
+  const viewport = page.getViewport({ scale });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil((rect.width + 2 * pad) * scale);
+  canvas.height = Math.ceil((rect.height + 2 * pad) * scale);
+  await page.render({ canvas, viewport, transform: [1, 0, 0, 1, -(rect.x - pad) * scale, -(rect.y - pad) * scale] }).promise;
+  return canvas.toDataURL("image/png");
+}
+
+/**
  * A block of LaTeX, `source` beginning on line `line` of the file on screen, as it prints in the
  * last compile's PDF, cropped out of its page where SyncTeX says it was set, as an image's
  * address. SyncTeX speaks of the lines the compile read, so the block is found in the text as it
  * was read. Null before a compile, once the block has changed since, or when the PDF has no
  * place for it.
  */
-export function blockPicture(source: string, line: number): Promise<string | null> {
+function printedBlock(source: string, line: number): Promise<string | null> {
   const path = store().active;
   if (!path) return Promise.resolve(null);
   // A file not compiled in this session is taken to be as the last compile read it while it has no unsaved changes.
@@ -1467,16 +1561,7 @@ export function blockPicture(source: string, line: number): Promise<string | nul
       try {
         const rect = await api.synctexBlock(path, lines.from, lines.to);
         if (!rect) return null;
-        const doc = await (await pdf).promise;
-        const page = await doc.getPage(rect.page);
-        const scale = 2;
-        const pad = 4;
-        const viewport = page.getViewport({ scale });
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.ceil((rect.width + 2 * pad) * scale);
-        canvas.height = Math.ceil((rect.height + 2 * pad) * scale);
-        await page.render({ canvas, viewport, transform: [1, 0, 0, 1, -(rect.x - pad) * scale, -(rect.y - pad) * scale] }).promise;
-        return canvas.toDataURL("image/png");
+        return await cropped(await (await pdf).promise, rect);
       } catch {
         return null;
       }

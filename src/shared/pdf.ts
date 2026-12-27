@@ -13,6 +13,9 @@ function library() {
   return shared;
 }
 
+/** pdf.js itself, for what is laid over a page: its text and its links. */
+export const pdfLibrary = async () => (await library()).pdfjs;
+
 /** Start reading a PDF from its bytes. Destroy the task when done with the document. */
 export async function openPdf(bytes: Uint8Array): Promise<PDFDocumentLoadingTask> {
   const { pdfjs, worker } = await library();

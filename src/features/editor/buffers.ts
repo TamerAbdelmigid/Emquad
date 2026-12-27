@@ -68,6 +68,10 @@ let handlers = {
 };
 /** Where each file not on screen was left: the first place in view, and that view exactly. */
 const leftAt = new Map<string, { top: number; view: StateEffect<unknown> }>();
+/** Whether the editor has a size on screen, without which no place in it is in view. */
+const laidOut = () => Boolean(view?.scrollDOM.clientHeight);
+/** The first place in view. */
+const topInView = () => view!.lineBlockAtHeight(view!.scrollDOM.scrollTop).from;
 /** Holds visual mode's extensions, or nothing, in every file's state. */
 const visual = new Compartment();
 let visualOn = false;
@@ -515,7 +519,7 @@ export const buffers = {
   placeOf(path: string): { head: number; top?: number } | null {
     const state = buffers.current(path);
     if (!state) return null;
-    const top = shownPath === path && view ? view.lineBlockAtHeight(view.scrollDOM.scrollTop).from : leftAt.get(path)?.top;
+    const top = shownPath === path && laidOut() ? topInView() : leftAt.get(path)?.top;
     return { head: state.selection.main.head, top };
   },
 
@@ -562,7 +566,7 @@ export const buffers = {
   stash() {
     if (!view || !shownPath || !states.has(shownPath)) return;
     states.set(shownPath, view.state);
-    leftAt.set(shownPath, { top: view.lineBlockAtHeight(view.scrollDOM.scrollTop).from, view: view.scrollSnapshot() });
+    if (laidOut()) leftAt.set(shownPath, { top: topInView(), view: view.scrollSnapshot() });
   },
 
   show(path: string | null) {

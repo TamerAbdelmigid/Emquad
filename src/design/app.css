@@ -38,7 +38,7 @@ kbd{font:500 10.5px/1 var(--mono);color:var(--mu);white-space:nowrap}
 .file-row:hover .file-more,.file-more:focus-visible,.file-more[aria-expanded="true"]{opacity:1}
 .file-row.on .file-more:hover{background:#34373D}
 .file .file-name{text-align:left}
-.out{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.out{flex:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* source screen */
 .stabs{overflow-x:auto;scrollbar-width:none}
@@ -71,6 +71,22 @@ kbd{font:500 10.5px/1 var(--mono);color:var(--mu);white-space:nowrap}
 .stage{gap:16px;align-content:start;justify-items:center}
 .pdf-page{position:relative;flex:none;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.10),0 18px 36px rgba(40,38,30,.18)}
 .pdf-page canvas{display:block;width:100%;height:100%}
+.phead .r .menu-list{left:auto;right:0;font:400 13px/1.2 var(--ui)}
+button.tag{cursor:pointer}
+button.tag:hover{box-shadow:0 0 0 1px currentColor}
+.pstrip{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 12px 8px;font-size:12.5px;color:var(--mu)}
+.pstrip span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pstrip b{font:500 12px var(--mono);color:var(--tx)}
+.pstrip .btn{padding:3px 10px;font-size:12px;flex:none}
+/* The words of a page, unseen over its picture, laid out as pdf.js places them. */
+.pdf-words{position:absolute;inset:0;overflow:clip;line-height:1;text-align:initial;transform-origin:0 0;text-size-adjust:none;forced-color-adjust:none;--scale-round-x:1px;--scale-round-y:1px;--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor) * var(--min-font-size));--min-font-size-inv:calc(1 / var(--min-font-size))}
+.pdf-words :is(span,br){position:absolute;color:transparent;white-space:pre;cursor:text;transform-origin:0 0;user-select:text}
+.pdf-words>:not(.markedContent),.pdf-words .markedContent span:not(.markedContent){--font-height:0;--scale-x:1;--rotate:0deg;font-size:calc(var(--text-scale-factor) * var(--font-height));transform:rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv))}
+.pdf-words .markedContent{display:contents}
+.pdf-words ::selection{background:var(--hl);color:transparent}
+.pdf-words br::selection{background:transparent}
+.pdf-link{position:absolute;padding:0;border-radius:2px;background:transparent;cursor:pointer}
+.pdf-link:hover,.pdf-link:focus-visible{background:var(--hl)}
 .pdf-hl{position:absolute;border-radius:3px;background:var(--hl);box-shadow:0 0 0 2px var(--hl-edge);animation:fade 2.4s ease-out forwards;pointer-events:none}
 @keyframes fade{0%,60%{opacity:1}100%{opacity:0}}
 .pdf-empty{align-self:center;text-align:center;color:var(--mu)}
@@ -122,6 +138,11 @@ dialog select option{background:var(--pop-bg);color:var(--tx)}
 .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:60;display:flex;align-items:center;gap:12px;max-width:min(680px,90vw);padding:10px 10px 10px 16px;border-radius:11px;background:var(--toast-bg);color:var(--on-tx);box-shadow:0 3px 0 var(--on-edge),0 18px 40px rgba(0,0,0,.3);font-size:13.5px}
 .toast.error{box-shadow:inset 3px 0 0 var(--acc),0 3px 0 var(--on-edge),0 18px 40px rgba(0,0,0,.3)}
 .toast .ib:hover{background:#34373D}
+.toast-act{flex:none;padding:5px 10px;border-radius:7px;font-weight:600;box-shadow:inset 0 0 0 1px currentColor}
+.toast-act:hover{background:#34373D}
+.picture-view{display:grid;place-items:center;min-height:120px;max-height:62vh;overflow:auto;border-radius:10px;background:var(--paper);color:var(--paper-tx)}
+.picture-view img{max-width:100%;height:auto}
+.picture-pages{margin-right:auto;display:flex;align-items:center;gap:8px;font:500 12px/1 var(--mono)}
 
 /* start screen */
 .start{height:100%;display:grid;place-items:center;padding:24px;background:var(--bg)}
@@ -207,6 +228,9 @@ dialog select option{background:var(--pop-bg);color:var(--tx)}
 .cm-marks .cm-v-line-env::after{content:attr(data-env);position:absolute;left:8px;top:.4em;max-width:calc(var(--page-m,3em) - 14px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 10px/1 var(--mono);color:var(--scr-dim);text-align:left;text-indent:0}
 .cm-v-chip{font-family:var(--mono);font-size:.82em;padding:1px 6px;border-radius:5px;background:#23262B;color:var(--scr-dim)}
 .cm-v-chip *{color:inherit!important}
+.cm-v-anchor{padding:0 2px;font-size:.7em;vertical-align:.25em;color:var(--scr-num);cursor:help}
+.cm-v-tie{color:transparent!important;letter-spacing:-.25em}
+.cm-marks .cm-v-tie{color:var(--scr-num)!important}
 .cm-v-env{font-family:var(--mono);font-size:.8em;color:var(--scr-num)}
 .cm-v-env *{color:inherit!important}
 .cm-v-bullet{display:inline-block;width:1.2em;color:var(--acc);font-weight:800}
@@ -546,6 +570,8 @@ body[data-dropping] .cm-editor{outline:2px dashed var(--acc);outline-offset:-6px
 .cm-v-lb-body{display:flex;justify-content:center;padding:8px}
 .cm-v-lb-body img{max-width:100%;height:auto}
 .cm-v-lb-body pre{margin:0;width:100%;font:400 11.5px/1.45 var(--mono);color:var(--paper-tx);white-space:pre-wrap}
+.cm-v-lb-note button{margin-left:8px;padding:2px 8px;border-radius:5px;font:500 11px/1.3 var(--ui);color:var(--paper-tx);box-shadow:inset 0 0 0 1px var(--paper-line)}
+.cm-v-lb-note button:hover{background:var(--paper-chip)}
 .cm-v-lb-note{padding:0 8px 6px;font-size:11px;color:var(--paper-mu)}
 .pk-list{width:100%;border-collapse:collapse;font-size:12.5px}
 .pk-list th,.pk-list td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}

@@ -22,15 +22,20 @@ interface Props {
   /** Move the section headed on `line` one step up or down among its siblings. */
   onStepSection: (line: number, by: -1 | 1, title?: string) => void;
   onNew: (isDir: boolean, parent?: string) => void;
+  /** Folders shut in the tree. */
+  closed: string[];
+  onToggleFolder: (path: string) => void;
+  onCompileAlone: (path: string) => void;
   onRename: (path: string) => void;
+  onMove: (path: string) => void;
   onDelete: (path: string) => void;
   onSetMain: (path: string) => void;
-  onAddFromDisk: () => void;
+  onAddFromDisk: (folder?: string) => void;
   onClose: () => void;
 }
 
 export function Files(p: Props) {
-  const [closed, setClosed] = useState<Set<string>>(new Set());
+  const closed = useMemo(() => new Set(p.closed), [p.closed]);
   const minLevel = useMemo(() => Math.min(...p.outline.map((o) => o.level), 9), [p.outline]);
   /** A heading being dragged to move its section: from where, and what it is over. */
   const [drag, setDragShown] = useState<{ from: number; y: number; over: number | "end" | null; moved: boolean } | null>(null);
@@ -60,16 +65,22 @@ export function Files(p: Props) {
       const errors = p.errorCounts[node.path];
       return (
         <div key={node.path}>
-          <div className={`file-row${node.path === p.active ? " on" : ""}`} style={{ paddingLeft: 8 + depth * 16 }}>
+          <div className={`file-row${node.path === p.active ? " on" : ""}`}
+            style={{ paddingLeft: 8 + depth * 16 }}
+            // The same actions as its ··· button, where the pointer is.
+            onContextMenu={(e) => {
+              e.preventDefault();
+              if (e.currentTarget.querySelector(".menu-list")) return;
+              e.currentTarget.querySelector<HTMLButtonElement>(".file-more")?.click();
+            }}
+          >
             <button
               className="file-main"
+              title={node.path}
               aria-expanded={node.isDir ? !isClosed : undefined}
               onClick={() => {
-                if (!node.isDir) return p.onOpen(node.path);
-                const next = new Set(closed);
-                if (isClosed) next.delete(node.path);
-                else next.add(node.path);
-                setClosed(next);
+                if (node.isDir) p.onToggleFolder(node.path);
+                else p.onOpen(node.path);
               }}
             >
               <Icon name={node.isDir ? "folder" : "file"} />
@@ -86,11 +97,16 @@ export function Files(p: Props) {
                   ? [
                       { label: "New file here", run: () => p.onNew(false, node.path) },
                       { label: "New folder here", run: () => p.onNew(true, node.path) },
+                      { label: "Add files from disk here…", run: () => p.onAddFromDisk(node.path) },
                     ]
                   : node.name.endsWith(".tex") && node.path !== p.mainFile
-                    ? [{ label: "Set as main file", run: () => p.onSetMain(node.path) }]
+                    ? [
+                        { label: "Compile on its own", run: () => p.onCompileAlone(node.path) },
+                        { label: "Set as main file", run: () => p.onSetMain(node.path) },
+                      ]
                     : []),
-                { label: "Rename or move…", run: () => p.onRename(node.path) },
+                { label: "Rename…", run: () => p.onRename(node.path) },
+                { label: "Move to…", run: () => p.onMove(node.path) },
                 { label: "Delete…", run: () => p.onDelete(node.path) },
               ]}
             />
@@ -110,7 +126,7 @@ export function Files(p: Props) {
         <button className="ib" aria-label="New folder" title="New folder" onClick={() => p.onNew(true)}>
           <Icon name="folder" />
         </button>
-        <button className="ib" aria-label="Add files from disk" title="Add files from disk" onClick={p.onAddFromDisk}>
+        <button className="ib" aria-label="Add files from disk" title="Add files from disk" onClick={() => p.onAddFromDisk()}>
           <Icon name="up" />
         </button>
         <button className="ib" aria-label="Close file tree" title="Close file tree" onClick={p.onClose}>
@@ -130,7 +146,8 @@ export function Files(p: Props) {
             className={`out${drag?.moved && drag.from === o.line ? " dragging" : ""}${drag?.moved && drag.over === o.line && drag.from !== o.line ? " drop-before" : ""}`}
             style={{ paddingLeft: 8 + (o.level - minLevel) * 14 }}
             data-line={o.line}
-            title="Drag to move this section, everything under it included; Alt+Shift+Up or Down moves it from the keyboard"
+            title={`${o.title}
+Drag to move this section, everything under it included; Alt+Shift+Up or Down moves it from the keyboard`}
             onPointerDown={(e) => {
               if (e.button !== 0) return;
               try {

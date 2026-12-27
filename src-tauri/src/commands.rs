@@ -649,6 +649,8 @@ pub fn settings_get(state: State<AppState>) -> Result<Settings> {
     Settings::load(&state.config_dir)
 }
 
+// Each setting is an argument of its own, so that the page sends only those that changed.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub fn settings_update(
     state: State<AppState>,

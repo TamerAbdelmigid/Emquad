@@ -95,7 +95,8 @@
       await invoke("file_write", { path, text });
       await act.filesChangedOnDisk([path]);
     };
-    await invoke("settings_update", { displayName: "Tamer" });
+    // The script types test text and puts files back itself, so nothing is saved until it says so.
+    await invoke("settings_update", { displayName: "Tamer", autosave: false });
     store().set({ settings: await invoke("settings_get") });
     await until("the start screen", () => $(".start"));
     await ok(!$("dialog[open]"), "with a name set, the welcome prompt does not appear");

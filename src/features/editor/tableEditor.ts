@@ -8,7 +8,7 @@ import { isolateHistory, redo, undo } from "@codemirror/commands";
 import { type ChangeSpec, type Extension } from "@codemirror/state";
 import { EditorView, WidgetType } from "@codemirror/view";
 import { confirm, prompt, store } from "../../state/store";
-import { renderInline } from "./inlineTex";
+import { drawnWith, renderInline } from "./inlineTex";
 import { type Insertion, placeInsertion } from "./symbols";
 import {
   type Align,
@@ -1398,8 +1398,9 @@ export class EditableTable extends WidgetType {
   constructor(readonly source: string) {
     super();
   }
+  readonly with = drawnWith();
   eq(other: EditableTable) {
-    return other.source === this.source;
+    return other.source === this.source && other.with === this.with;
   }
   toDOM(view: EditorView) {
     const controller = new Controller(view, this.source);
