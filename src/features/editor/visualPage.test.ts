@@ -582,6 +582,7 @@ describe("page view: figures, labels and characters", () => {
     const shown = view.contentDOM.textContent ?? "";
     expect(shown).toContain("What it shows.");
     expect(shown).not.toMatch(/begin\{figure|end\{figure|centering|fig:one/);
+    expect((view.contentDOM.querySelector(".cm-v-anchor") as HTMLElement).title).toContain("fig:one");
     pageBackspace(view);
     expect(text(view)).toBe(FIGURE);
     view.dispatch({ selection: { anchor: FIGURE.indexOf("What it") } });

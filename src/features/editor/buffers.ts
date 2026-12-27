@@ -50,6 +50,18 @@ import { type ListEdit, type ListKind, indentItem, outdentItem, setNumbering, to
 const states = new Map<string, EditorState>();
 /** Text as last read from or written to disk, to tell whether a buffer has unsaved edits. */
 const saved = new Map<string, string>();
+/** The same where the file on disk has other line endings than the editor's, exactly as it is there. */
+const savedAsWritten = new Map<string, string>();
+/** Text with its lines ended as the editor ends them. */
+const editorLines = (text: string) => (text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text);
+/** Remember what a file on disk says. Returns it as the editor has it. */
+function remember(path: string, text: string): string {
+  const lines = editorLines(text);
+  saved.set(path, lines);
+  if (lines === text) savedAsWritten.delete(path);
+  else savedAsWritten.set(path, text);
+  return lines;
+}
 let view: EditorView | null = null;
 let shownPath: string | null = null;
 /** The LaTeX beside the page, when the two are shown side by side: the same text, in plain source. */
@@ -462,8 +474,8 @@ export const buffers = {
     return Boolean(at);
   },
 
-  open(path: string, text: string) {
-    saved.set(path, text);
+  open(path: string, written: string) {
+    const text = remember(path, written);
     // The cursor starts where the writing does: past the settings at the top, so they stay
     // folded away in visual mode until they are wanted.
     const body = documentStart(text);
@@ -476,6 +488,7 @@ export const buffers = {
   close(path: string) {
     states.delete(path);
     saved.delete(path);
+    savedAsWritten.delete(path);
     leftAt.delete(path);
     if (shownPath === path) shownPath = null;
   },
@@ -483,6 +496,7 @@ export const buffers = {
   closeAll() {
     states.clear();
     saved.clear();
+    savedAsWritten.clear();
     leftAt.clear();
     shownPath = null;
   },
@@ -492,11 +506,11 @@ export const buffers = {
     const state = buffers.current(from);
     if (!state) return;
     const text = state.doc.toString();
-    const wasSaved = saved.get(from);
+    const wasSaved = buffers.savedText(from);
     const place = buffers.placeOf(from);
     buffers.close(from);
     buffers.open(to, text);
-    if (wasSaved !== undefined) saved.set(to, wasSaved);
+    if (wasSaved !== undefined) remember(to, wasSaved);
     if (place) buffers.setPlace(to, place);
   },
 
@@ -506,8 +520,11 @@ export const buffers = {
 
   text: (path: string) => buffers.current(path)?.doc.toString(),
 
-  /** A file's text as last read from or written to disk. */
-  savedText: (path: string) => saved.get(path),
+  /** A file's text as last read from or written to disk, exactly as it is there. */
+  savedText: (path: string) => savedAsWritten.get(path) ?? saved.get(path),
+
+  /** Whether a file on disk that says `text` says what the editor has. */
+  same: (path: string, text: string): boolean => buffers.text(path) === editorLines(text),
 
   /** Whether a file has changes not saved. */
   unsaved(path: string): boolean {
@@ -533,14 +550,15 @@ export const buffers = {
   },
 
   markSaved(path: string, text: string) {
-    saved.set(path, text);
+    remember(path, text);
   },
 
   /** Replace a buffer's content, for example after the file changed on disk. */
-  replace(path: string, text: string) {
+  replace(path: string, written: string) {
     const state = buffers.current(path);
-    if (!state || state.doc.toString() === text) return saved.set(path, text);
-    saved.set(path, text);
+    const text = remember(path, written);
+    if (!state) return;
+    if (state.doc.toString() === text) return markDirty(path, false);
     apply(path, { changes: { from: 0, to: state.doc.length, insert: text } });
     place(path, true);
   },

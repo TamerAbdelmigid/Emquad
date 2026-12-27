@@ -45,9 +45,17 @@ export function typeset(el: HTMLElement, tex: string, display: boolean) {
     return;
   }
   // A formula that cannot be typeset is shown as its source, marked, never as an error box.
-  try {
+  const render = (own: Record<string, string>) =>
     // The commands as a copy: KaTeX adds what a formula defines to what it is given.
-    katex.render(tex, el, { displayMode: display, throwOnError: true, output: "html", macros: { "\\ensuremath": "#1", "\\xspace": "", ...macros } });
+    katex!.render(tex, el, { displayMode: display, throwOnError: true, output: "html", macros: { "\\ensuremath": "#1", "\\xspace": "", ...own } });
+  try {
+    try {
+      render(macros);
+    } catch {
+      // One of the document's commands may be written in a way KaTeX cannot follow, such as \phi
+      // given a new look in terms of the old one: drawn then as KaTeX knows it.
+      render({});
+    }
   } catch {
     el.textContent = tex;
     el.classList.add("cm-v-math-bad");

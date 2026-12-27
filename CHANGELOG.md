@@ -8,7 +8,7 @@ Versions 0.1.0 to 0.8.0 were numbered when this file was started, one for each c
 
 Your text is safer, figures and formulas show in Visual, and the PDF panel and file list do more.
 
-- Emquad saves what you type by itself when you pause, without recompiling. **Save by itself** in Settings turns it off. If another program changed the file meanwhile, Emquad asks before writing.
+- Emquad saves what you type by itself when you pause, without recompiling. **Save by itself** in Settings turns it off. If another program changed the file meanwhile, Emquad asks which version to keep, whichever way it is saved; before, saving wrote over the other one.
 - F5 and Ctrl+R no longer reload the window and lose unsaved text. F5 recompiles.
 - Closing a file with unsaved changes offers **Save**, not only to discard them. Ctrl+W closes the open file; Ctrl+Tab and Ctrl+Shift+Tab go through the open ones.
 - Selected text is clearly visible on the line the cursor is on, in every theme.

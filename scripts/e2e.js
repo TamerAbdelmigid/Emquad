@@ -792,10 +792,21 @@
       await sleep(3500);
       await ok((await onDisk()) === outside && buffers.text("main.tex").includes("More. "), "saving by itself leaves another program's change alone, and what was typed is still there");
       await setAutosave(false);
-      buffers.replace("main.tex", good);
-      await act.save("main.tex");
       store().set({ toast: null });
-      await ok((await onDisk()) === good && !$(".stab.on .dot"), "saving with Ctrl+S then writes what is on screen");
+      // Compiling saves first, and asks: here, to take the other program's text.
+      void act.compile();
+      const which = await until("the question", () => $("dialog[open]"));
+      await ok(which.textContent.includes("Save mine") && (await onDisk()) === outside, "saving it asks which version to keep, before anything is written");
+      await click("Take theirs");
+      await until("their text", () => buffers.text("main.tex") === outside && !$(".stab.on .dot"));
+      await ok((await onDisk()) === outside, "taking theirs puts it on screen, and leaves the file as it is");
+      await until("the compile that asked", () => store().build && !store().compiling, 120000);
+      // A file whose lines end as Windows ends them, not edited here, follows a change made elsewhere.
+      const crlf = (t) => t.replace(/\n/g, "\r\n");
+      await writeOutside({ path: "main.tex", text: crlf(outside) });
+      await writeOutside({ path: "main.tex", text: crlf(good) });
+      await ok(buffers.text("main.tex") === good && !$(".stab.on .dot"), "a file with Windows line endings follows a change made elsewhere");
+      await writeOutside({ path: "main.tex", text: good });
     }
 
     // --- a drawing in a file of its own, which the document does not read
@@ -838,6 +849,8 @@
           .replace(`${B}begin{document}`, `${B}newcommand{${B}Ainf}{A_{${B}infty}}\n${B}begin{document}`)
           .replace("Start writing here.", `Start writing here, 5${B}% of it, with $${B}Ainf + 1$.\n\n${B}begin{figure}[!htbp]\n  ${B}centering\n  ${B}caption{Nothing yet.}\n  ${B}label{fig:none}\n${B}end{figure}`),
       });
+      // The cursor out of the way: a place it is inside of is shown as its LaTeX.
+      buffers.goToLine(1);
       await click("Visual");
       await until("the formula", () => $(".cm-v-math .katex"));
       await until("the document's own command drawn", () => !$(".cm-v-math-bad"));

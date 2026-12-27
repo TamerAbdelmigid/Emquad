@@ -156,25 +156,31 @@ export const store = () => useStore.getState();
 /** Ask for a line of text. Resolves to null when cancelled. */
 export function prompt(title: string, value = "", confirmLabel = "OK", message?: string) {
   return new Promise<string | null>((resolve) =>
-    store().set({ ask: { title, value, confirmLabel, message, resolve } }),
+    putAsk({ title, value, confirmLabel, message, resolve }),
   );
+}
+
+/** Show a question. One still open is answered as cancelled, so that nothing waits for it for ever. */
+function putAsk(ask: Ask) {
+  store().ask?.resolve(null);
+  store().set({ ask });
 }
 
 /** Ask for one of `choices`. Resolves to null when cancelled. */
 export function pick(title: string, message: string, choices: { value: string; label: string }[], value: string, confirmLabel: string) {
-  return new Promise<string | null>((resolve) => store().set({ ask: { title, message, choices, value, confirmLabel, resolve } }));
+  return new Promise<string | null>((resolve) => putAsk({ title, message, choices, value, confirmLabel, resolve }));
 }
 
 /** Ask a question with two ways to go on: true for `yes`, false for `no`, null when cancelled. */
 export async function choose(title: string, message: string, yes: string, no: string): Promise<boolean | null> {
-  const answer = await new Promise<string | null>((resolve) => store().set({ ask: { title, message, confirmLabel: yes, otherLabel: no, resolve } }));
+  const answer = await new Promise<string | null>((resolve) => putAsk({ title, message, confirmLabel: yes, otherLabel: no, resolve }));
   return answer === null ? null : answer !== "other";
 }
 
 /** Ask a yes/no question. */
 export async function confirm(title: string, message: string, confirmLabel: string, danger = false) {
   const answer = await new Promise<string | null>((resolve) =>
-    store().set({ ask: { title, message, confirmLabel, danger, resolve } }),
+    putAsk({ title, message, confirmLabel, danger, resolve }),
   );
   return answer !== null;
 }

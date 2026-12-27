@@ -175,7 +175,7 @@ export function App() {
       if (!reload) return;
       e.preventDefault();
       // As in other LaTeX editors.
-      if (e.key === "F5" && !e.repeat && store().root && store().view === "editor") void act.compile();
+      if (e.key === "F5" && !e.repeat && store().root && store().view === "editor" && !store().ask && !store().dialog) void act.compile();
     };
     const onMenu = (e: MouseEvent) => {
       const over = e.target instanceof Element ? e.target : null;

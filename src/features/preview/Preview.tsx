@@ -39,6 +39,8 @@ type Zoom = "page" | "width" | number;
 /** How far down each PDF was left, as a share of its length, and how large it was: the pane is taken away and put back as the window's layout changes. */
 const places = new Map<string, number>();
 let lastZoom: Zoom = "page";
+/** The last place asked for that was gone to: each is gone to once. */
+let gone = 0;
 
 export function Preview(p: Props) {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
@@ -78,7 +80,16 @@ export function Preview(p: Props) {
         });
       })
       .catch(() => {
-        // No PDF yet: the empty state below explains what to do.
+        // No PDF yet: the empty state below explains what to do. One of something else goes away,
+        // or it would pass for this one's.
+        if (stale || shown.current === of) return;
+        shown.current = of;
+        setBack(null);
+        setSizes([]);
+        setDoc((previous) => {
+          void previous?.loadingTask.destroy();
+          return null;
+        });
       });
     return () => {
       stale = true;
@@ -163,15 +174,14 @@ export function Preview(p: Props) {
     return () => el.removeEventListener("wheel", wheel);
   }, [placeAt]);
 
-  // Each place asked for is gone to once, when the PDF it is in is the one on screen.
-  const gone = useRef(0);
+  // Each place asked for is gone to when the PDF it is in is the one on screen.
   useEffect(() => {
     const h = p.highlight;
-    if (!h || h.nonce === gone.current || shown.current !== of) return;
+    if (!h || h.nonce === gone || shown.current !== of) return;
     const el = stage.current?.querySelector<HTMLElement>(`[data-page="${h.page}"]`);
     const pane = stage.current;
     if (!el || !pane) return;
-    gone.current = h.nonce;
+    gone = h.nonce;
     const r = el.getBoundingClientRect();
     const line = r.top - pane.getBoundingClientRect().top + (h.y + h.height / 2) * scaleNow.current;
     pane.scrollTo({ top: pane.scrollTop + line - pane.clientHeight / 2, behavior: "smooth" });

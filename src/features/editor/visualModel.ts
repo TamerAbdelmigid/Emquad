@@ -117,7 +117,7 @@ const BLOCKS: Record<string, string> = {
 const BLOCKS_HIDDEN = /\\(begin|end)\{(itemize|enumerate|description|center|flushleft|flushright|quote|quotation|abstract|(?:figure|table)\*?)\}/g;
 const FLOATS = /^(?:figure|table)\*?$/;
 /** Lines of a figure or table that set it and print nothing. */
-const FLOAT_SETTING = /^[ \t]*(?:\\centering|\\label\{[^{}\n]*\}|\\(?:small|footnotesize|scriptsize))[ \t]*$/;
+const FLOAT_SETTING = /^[ \t]*(?:\\centering|\\(?:small|footnotesize|scriptsize))[ \t]*$/;
 /** Arguments taken as they are written, in which ~ is no space. */
 const AS_WRITTEN = /\\(?:url|path|href|label|input|include|includegraphics|bibliography|addbibresource|lstinline|verb)\b[^}]*$/;
 const VERBATIM = /\\begin\{(verbatim\*?|Verbatim|lstlisting|minted|comment)\}[\s\S]*?\\end\{\1\}/g;

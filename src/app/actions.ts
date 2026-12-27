@@ -614,8 +614,14 @@ export function stepTab(by: number) {
 
 export async function closeTab(path: string) {
   if (store().tabs.find((t) => t.path === path)?.dirty) {
-    const keep = await choose("Save the changes?", `${path} has changes that are not saved.`, "Save", "Don’t save");
-    if (keep === null || (keep && !(await save(path)))) return;
+    // Not saved by itself behind the question, or "Don't save" would come too late.
+    closing.add(path);
+    try {
+      const keep = await choose("Save the changes?", `${path} has changes that are not saved.`, "Save", "Don’t save");
+      if (keep === null || (keep && !(await save(path)))) return autosaveSoon();
+    } finally {
+      closing.delete(path);
+    }
   }
   const s = store();
   const at = s.tabs.findIndex((t) => t.path === path);
@@ -633,6 +639,8 @@ let lastKeptAsked = 0;
 
 /** Files another program has changed while they have changes of their own here: saved only when the user says so. */
 const changedElsewhere = new Set<string>();
+/** Files the user is being asked about before they are closed. */
+const closing = new Set<string>();
 /** How long after the last change a file is saved by itself. */
 const AUTOSAVE_AFTER = 2000;
 let autosaveTimer = 0;
@@ -648,36 +656,73 @@ async function autosave() {
   if (!s.root || !s.settings?.autosave) return;
   // The compiler has the files open; they are saved once it is done.
   if (s.compiling) return autosaveSoon();
-  for (const { path } of s.tabs.filter((t) => t.dirty && !changedElsewhere.has(t.path))) {
+  for (const { path } of s.tabs.filter((t) => t.dirty)) {
+    if (closing.has(path) || changedElsewhere.has(path)) continue;
     if (!(await save(path, true))) return;
   }
 }
 
+/** The save under way, which the next waits for: two at once could leave the older text on disk. */
+let saving: Promise<unknown> = Promise.resolve();
+
 /**
- * Save a file. By itself, `quietly`, it never writes over what another program has put there
- * since, and says so once.
+ * Save a file, once any save under way has ended. What another program has put there since is
+ * never written over without asking; a save that happens by itself, `quietly`, leaves it and
+ * says so once. False when it could not be saved, or the user said not now.
  */
-export async function save(path: string | null = store().active, quietly = false): Promise<boolean> {
+export function save(path: string | null = store().active, quietly = false): Promise<boolean> {
+  const mine = saving.then(() => saveNow(path, quietly));
+  saving = mine.catch(() => {});
+  return mine;
+}
+
+/** Put a file on disk, or find out why not: whether what is on disk is now what the editor has. */
+async function writeOut(path: string, text: string, quietly: boolean): Promise<"written" | "theirs" | "not"> {
+  if (await api.fileAutosave(path, text, buffers.savedText(path) ?? "")) return "written";
+  // Taken away, or not text any more: there is nothing of another's to lose by writing.
+  const theirs = (await api.fileRead(path).catch(() => null))?.text ?? null;
+  if (theirs !== null && buffers.same(path, theirs)) {
+    buffers.markSaved(path, theirs);
+    return "theirs";
+  }
+  if (quietly) {
+    if (!changedElsewhere.has(path)) {
+      changedElsewhere.add(path);
+      store().notify(`${path} was changed by another program, so your changes to it are not being saved by themselves. Save it (Ctrl+S) to choose which to keep.`, true);
+    }
+    return "not";
+  }
+  if (theirs !== null) {
+    const root = store().root;
+    const keep = await choose(
+      "Which version should be kept?",
+      `Another program has changed ${path} since you opened it, and you have changes of your own. Saving yours replaces theirs. Taking theirs replaces yours; Undo (Ctrl+Z) brings yours back.`,
+      "Save mine",
+      "Take theirs",
+    );
+    if (keep === null || store().root !== root) return "not";
+    if (!keep) {
+      buffers.replace(path, theirs);
+      return "theirs";
+    }
+  }
+  await api.fileWrite(path, text);
+  return "written";
+}
+
+async function saveNow(path: string | null, quietly: boolean): Promise<boolean> {
   if (!path) return true;
   const text = buffers.text(path);
   if (text === undefined) return true;
   const root = store().root;
   const done = await guard(async () => {
-    if (quietly) {
-      if (!(await api.fileAutosave(path, text, buffers.savedText(path) ?? ""))) {
-        if (!changedElsewhere.has(path)) {
-          changedElsewhere.add(path);
-          store().notify(`${path} was changed by another program, so your changes to it are not being saved by themselves. Save it (Ctrl+S) to keep yours.`, true);
-        }
-        return true;
-      }
-    } else {
-      await api.fileWrite(path, text);
-      changedElsewhere.delete(path);
-    }
+    const wrote = await writeOut(path, text, quietly);
+    // One left alone by itself is no reason to leave the others.
+    if (wrote === "not") return quietly;
+    changedElsewhere.delete(path);
     // Another project was opened, or the file closed, while it was being written.
     if (store().root !== root || !buffers.has(path)) return true;
-    buffers.markSaved(path, text);
+    if (wrote === "written") buffers.markSaved(path, text);
     // A file the last compile did not read from the editor, saved now, may differ from what it read.
     if (!compiledTexts.has(path)) compiledTexts.set(path, null);
     const s = store();
@@ -815,12 +860,15 @@ export async function filesChangedOnDisk(paths: string[]) {
   const s = store();
   for (const tab of s.tabs.filter((t) => paths.includes(t.path))) {
     const content = await api.fileRead(tab.path).catch(() => null);
-    if (!content || content.text === null || content.text === buffers.text(tab.path)) continue;
-    // Asked again: it may have been edited while the file was read.
-    if (!buffers.unsaved(tab.path)) buffers.replace(tab.path, content.text);
+    if (!content || content.text === null) continue;
+    // Asked again: it may have been edited while the file was read. The same text in both is no change.
+    if (!buffers.unsaved(tab.path) || buffers.same(tab.path, content.text)) {
+      buffers.replace(tab.path, content.text);
+      changedElsewhere.delete(tab.path);
+    }
     else if (content.text !== buffers.savedText(tab.path)) {
       changedElsewhere.add(tab.path);
-      s.notify(`${tab.path} changed on disk. Your unsaved edits were kept; saving will overwrite the file.`);
+      s.notify(`${tab.path} changed on disk. Your unsaved edits were kept. When you save, Emquad asks which to keep.`);
     }
   }
 }
@@ -914,8 +962,8 @@ async function compileNow(newest: () => boolean, follow: boolean, alone: string 
   }
   buffers.setDiagnostics(out.diagnostics, helpFor, (fix) => void applyFix(fix));
   const s = store();
-  // A file that gave no PDF of its own leaves the pane as it was; its errors are told all the same.
-  const switched = s.alone !== alone && (out.hasPdf || alone === null);
+  // The pane is of what was compiled, with a PDF or without: its errors and warnings are.
+  const switched = s.alone !== alone;
   s.set({ build: out, alone: switched ? alone : s.alone, pdfVersion: out.hasPdf || switched ? s.pdfVersion + 1 : s.pdfVersion, ...(switched ? { highlight: null } : {}) });
   // References are numbered by the compile, so visual mode can show their numbers now, and the page view where the pages break.
   if (out.hasPdf) buffers.newPdf();
@@ -1220,7 +1268,8 @@ export async function openWordFile() {
  */
 async function freshPdf(): Promise<boolean> {
   const before = store().pdfVersion;
-  await compile();
+  // The document, whatever file is on screen: the notes go on its PDF.
+  await compile({ alone: null });
   const build = store().build;
   const fresh = store().pdfVersion > before && !!build?.hasPdf && !build.diagnostics.some((d) => d.severity === "error");
   if (!fresh) store().notify("The document has to compile without errors before a PDF with notes can be made from it.", true);
