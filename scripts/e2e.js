@@ -807,6 +807,8 @@
       await writeOutside({ path: "main.tex", text: crlf(good) });
       await ok(buffers.text("main.tex") === good && !$(".stab.on .dot"), "a file with Windows line endings follows a change made elsewhere");
       await writeOutside({ path: "main.tex", text: good });
+      await act.compile();
+      await until("the PDF of it", () => text(".pdf-words").includes("Start writing here."));
     }
 
     // --- a drawing in a file of its own, which the document does not read
