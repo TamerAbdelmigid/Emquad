@@ -16,7 +16,7 @@ The first time a document is compiled, Emquad downloads the LaTeX packages it us
 |---|---|
 | Top bar | Menus, the project name with compile state and error count, and the History, Layout, Import and Export bundle buttons |
 | Left rail | The file panel, search across the project, History, keyboard shortcuts, settings |
-| File tree | Your files. The buttons at its top create a file, create a folder, or add files from disk. The "···" on each row renames, deletes, or sets the main file |
+| File tree | Your files. The buttons at its top create a file, create a folder, or add files from disk. The "···" on each row, or a right-click, renames, moves, deletes, sets the main file, or compiles a file on its own. Click a picture or a PDF to look at it |
 | File outline | The sections of the open file. Click one to go there |
 | Source | Where you type. Tabs along the top; in Visual, a ribbon like Word's, and in Code a toolbar for undo, headings, bold, italic, tables, symbols and find; the Code / Visual switch |
 | PDF | The typeset result, with page and zoom controls |
@@ -78,6 +78,8 @@ To move a section with everything under it, **drag its heading** in the File out
 **Split with LaTeX** (LaTeX or View tab) shows your file's LaTeX beside the page. Type on either side: the other changes at once, and the paragraph you are in is lit on the other side, so you see what each thing on the page is written as. Ctrl+Z undoes on either side. A tool used by its KeyTip letter (Alt, then letters) gives the keyboard back to the side you were typing on.
 
 A drawing written in LaTeX, such as a TikZ picture, cannot be drawn by the editor itself. After you compile, the page shows it as it prints in the PDF; before that, its LaTeX. Press **Show LaTeX** on its bar to change it.
+
+A small flag marks a `\label`, which prints nothing; point at it to see its name.
 
 **Packages…** lists the packages your document loads, what each is for in plain words, and which tool loaded it. **My commands…** makes a shortcut from the words you selected: give it a name, and it is written once at the top as `\newcommand` and appears as a button on the LaTeX tab.
 
@@ -190,7 +192,7 @@ The magnifier in the left rail (Ctrl+Shift+F) searches every text file in the pr
 - Text pasted from another program, such as Word or a web page, has `%`, `&`, `#`, `_`, `$` and the like written so that they print, and each paragraph kept as a paragraph. Text from Word, Google Docs or a web page keeps its bold, italic, underline, superscripts and subscripts, headings, bulleted and numbered lists and links, written as LaTeX; its colours, fonts and sizes are left behind, since the document sets those. **Ctrl+Shift+V** pastes the words alone. LaTeX you paste, and text copied in Emquad, goes in as it is.
 - To add a picture, drag it from File Explorer onto the text where it should go, or paste one you copied, such as a screenshot. Emquad copies it into the project's `figures` folder (or the folder `\graphicspath` names), puts it in a figure there, and leaves the cursor in its caption. PNG, JPEG and PDF pictures work. A picture never replaces a file of yours: one whose name is taken gets a name of its own. Other files you drop on the window are added to the project.
 - The status line shows how many words the file on screen has, not counting commands, mathematics or the settings at the top.
-- An orange dot on a tab means the file has unsaved changes. Ctrl+S saves, and recompiles if "Compile when saving" is on in Settings. Opening another project, or closing the window, saves them first.
+- Emquad saves by itself when you pause, without recompiling; **Save by itself** in Settings turns that off. An orange dot on a tab means the file has unsaved changes. Ctrl+S saves at once, and recompiles if "Compile when saving" is on in Settings. Opening another project, or closing the window, saves them first.
 
 ### Equations
 
@@ -228,8 +230,15 @@ After a fix Emquad compiles again. Notes on how a line is set (a line a little t
 
 ### Moving between source and PDF
 
-- The round arrow between the two panes takes you from the cursor to the matching place in the PDF.
+- The arrow at the top left of the PDF panel takes you from the cursor to the matching place in the PDF.
 - Double-click anywhere in the PDF to go to the source line that produced it.
+- Drag over words in the PDF to select them, and copy with Ctrl+C.
+- Click a citation, a reference or a contents line in the PDF to go where it points; **Go back** returns you. A web address opens in your browser once you have seen where it goes.
+- Type a page number in the box to go to that page. Click the zoom figure to fit the whole page or its width.
+
+### A figure or chapter in its own file
+
+Open a `.tex` file your document does not read, such as a drawing whose PDF the document takes in, and the button says **Compile this file**. Emquad compiles it on its own, with your document's settings when it has none of its own, and shows the result; **Show the document** goes back. To use a new drawing in the document, save it over the old PDF with the save button above it. In Visual, the page shows the drawing, says which PDF it is from, and tells you when the file has changed since. For any other file, choose **Compile on its own** from its menu in the file tree.
 
 ## Snapshots and History
 
@@ -289,7 +298,7 @@ The state of your project from just before the import is always kept as a versio
 
 ## Settings
 
-The gear at the bottom of the left rail: your name, whether saving also compiles, the editor's text size, the theme (Fieldwork, Glass or Onyx), the spelling language (for the app and for the open project), your own words, and the compiler for the open project.
+The gear at the bottom of the left rail: your name, whether files save by themselves, whether saving also compiles, the editor's text size, the theme (Fieldwork, Glass or Onyx), the spelling language (for the app and for the open project), your own words, and the compiler for the open project.
 
 The compiler is **Automatic** unless you change it: Emquad's built-in Tectonic, or `latexmk` if Tectonic is missing. Choose **latexmk** for a document that needs your own TeX installation, for example one that relies on pdfTeX-only features. The choice is saved with the project and travels in its bundles; a compiler that is not on the computer is shown as not found, and compiling with it is refused with a message rather than silently using the other one. MiKTeX's latexmk also needs Perl (for example Strawberry Perl); without it, Settings says so and latexmk cannot be chosen. After installing Perl, restart Emquad.
 
@@ -297,7 +306,10 @@ The compiler is **Automatic** unless you change it: Emquad's built-in Tectonic, 
 
 | Action | Shortcut |
 |---|---|
-| Recompile | Ctrl+Enter |
+| Recompile | Ctrl+Enter, F5 |
+| Next or previous open file | Ctrl+Tab, Ctrl+Shift+Tab |
+| Close the open file | Ctrl+W |
+| Make the PDF larger or smaller | Ctrl+mouse wheel over it |
 | Save | Ctrl+S |
 | Go to this place in the PDF | Ctrl+Alt+J |
 | Go to the source | Double-click in the PDF |

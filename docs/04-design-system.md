@@ -84,7 +84,7 @@ Columns, left to right: `50px | 244px | 1.08fr | 1fr`
 3. **Source screen** (dark). File tabs on top (active tab has an orange top edge); a one-row toolbar (undo, redo, heading level, bold, italic, table, symbol; then, right-aligned, the Code / Visual switch and the mode menu); the editor; a footer with cursor position, language, engine and offline state.
 4. **PDF panel.** Header: Recompile split key (orange) with its options arrow, logs, save PDF; right-aligned page navigation and zoom. Below: a ruler strip, then the page centred on the bed with crop marks at its corners.
 
-Two round arrow keys sit on the gap between source and PDF: jump to PDF, jump to source.
+The mockup puts two round arrow keys on the gap between source and PDF. In the app, jump to PDF is the first key of the PDF panel's header, so that it covers no text, and jump to source is a double-click in the PDF.
 
 The mode menu in the mockup reads "Suggesting". In the app its options are **Editing** and **Showing changes since…** (see `03-bundles-and-history.md`); rename accordingly.
 
@@ -138,9 +138,12 @@ Initial set; make them discoverable in menus and tooltips.
 
 | Action | Shortcut |
 |---|---|
-| Recompile | Ctrl+Enter (also Ctrl+S when compile-on-save is on) |
+| Recompile | Ctrl+Enter or F5 (also Ctrl+S when compile-on-save is on) |
 | Save | Ctrl+S |
 | Jump to PDF / jump to source | Ctrl+Alt+J / double-click in the PDF |
+| Next / previous open file | Ctrl+Tab / Ctrl+Shift+Tab |
+| Close the open file | Ctrl+W |
+| Make the PDF larger or smaller | Ctrl+mouse wheel over it |
 | Find / replace | Ctrl+F / Ctrl+H |
 | Comment on the selection | Ctrl+Alt+M |
 | In a table: next / previous cell | Tab / Shift+Tab |
@@ -160,6 +163,9 @@ Deliberate differences, so nobody "fixes" them back:
 - **Three themes.** Fieldwork is the default. Glass and Onyx (`src/design/themes.css`) redefine the tokens only; no component rule is repeated. The source editor stays dark and the PDF stays white in every theme.
 - **The side panel** also holds project search and comments, each opened from the rail. A comment is a card: the quoted passage on an accent rule, then the remark and its replies, then Reply, Resolve and delete.
 - **In the source**, a commented passage is tinted with the accent and underlined; the picked one is tinted more strongly. A misspelled word has a wavy accent underline, and its corrections open as a small menu under the word.
+- **A selection** in the source is `--scr-sel`, a full blue, and the current line a tint light enough (`--scr-cur-over`) to show it. Words selected in the PDF are `--pdf-sel`.
+- **The PDF panel** has a strip under its header when it shows a file compiled on its own, or after a link in it was followed, each with its way back; its zoom figure opens a menu of sizes, and its warnings tag opens the logs.
+- **A message at the foot of the window** can carry one key, such as "Go to it", and then stays longer.
 - **The source toolbar** has a speech-bubble button for commenting on the selection.
 - **The table button** in the source toolbar opens a small grid; moving over it, or the arrow keys, chooses rows by columns, and a click or Enter inserts the table.
 - **An editable table** in visual mode has a one-line tool bar above it, shown while the pointer or the keyboard is in the table: Bold and Italic; the three alignments, the current one lit; Insert, Delete, Split and Borders as menus that open below their button, with a tick beside what is in force; Merge, Caption and Source. Each tool has an icon and, when the pane is wide enough, a word; in a narrow pane only the icons show, so the bar keeps to one line. The actions are also on the right-click menu (Shift+F10 from the keyboard), which lists only what can be done there. Faint handles above the columns, before the rows and at the top left corner appear while the pointer is over the table; pointing at one lights it in the accent and shows a round accent + on its edge for inserting a row or column there. Cells with no rule between them are separated by a faint dashed line that is not in the PDF; real rules are solid. The cell being typed in shows its LaTeX in the source typeface; selected cells are tinted with the accent.

@@ -17,6 +17,11 @@ The limits users will meet are also listed, in user terms, under "Known limitati
 
 ## Still open
 
+### The PDF panel and History
+
+- **Searching the PDF** is not offered; its text can be selected and copied.
+- **History** shows a changed file whole, without folding what did not change, and its versions cannot be searched.
+
 ### Table editor
 
 - **What a list cannot cover.** Underscores typed in the text argument of a command are escaped only for the commands the editor knows hold prose (`PROSE` in `tableModel.ts`, with a list of commands whose arguments are names). In the argument of a command it knows nothing about, such as one the document defines itself (`\myemph{snake_case}`), an underscore is left as typed, and the document will not compile until it is escaped by hand. Add commands as they come up.
@@ -27,6 +32,10 @@ The limits users will meet are also listed, in user terms, under "Known limitati
 - **Structural changes lay the table out again**, one row to a line; only typing, clearing, pasting and bold or italic keep a hand-made layout.
 
 ### Visual mode
+
+- **The document's own commands in formulas** are drawn unless they take an optional argument or come from a package outside the project; such a formula is shown as its LaTeX.
+- **A `\label` on a line of its own** takes a line on the page, with its flag.
+- **A file compiled on its own** is told from one the document reads by the `\input`s and `\include`s the index can follow. When a name there is built by a command, no file is taken to be apart, and Compile on its own is in the file's menu.
 
 - **The lines that only begin and end a list, an alignment, a quotation or the abstract are hidden**, as a pair: when either shares its line with other text, both show as source. In the draft view, Backspace at the start of the line after a hidden one joins the two lines, showing the source; nothing is lost, and Ctrl+Z puts it back. The page view keeps those line breaks.
 - **The page view is a likeness of the page,** not the PDF: lines break where the editor's width puts them. Pages break where the last compile broke them, but only between source lines (`SyncTeX` gives no columns for most text), each break placed where the fewest of the file's SyncTeX records fall on the wrong side of it, so that a float or a footnote set on another page does not move it. Two columns (`twocolumn`) and line numbers are not drawn; `multicols` for one passage is not offered.

@@ -79,8 +79,9 @@ my-paper/                    ← the user's folder; everything outside .emquad/ 
     ├── project.json         ← project id, main file, engine, format version
     ├── history.git/         ← a git directory whose work tree is the project folder
     ├── build/               ← compiler output: PDF, log, SyncTeX data, intermediates
+    ├── alone/               ← the same, for each file compiled on its own, by its path; safe to delete
     ├── incoming/            ← extracted bundles awaiting review
-    └── state.json           ← open tabs, cursor, zoom; safe to delete
+    └── state.json           ← open tabs, where each was left, folders shut, layout, zoom; safe to delete
 ```
 
 Rules:
@@ -122,8 +123,9 @@ Names are indicative; keep the grouping. All paths in arguments are relative to 
 | `window_new()` | nothing; opens another window at the start screen |
 | `file_read(path)` | text, or a marker that the file is binary |
 | `file_write(path, text)` | — |
+| `file_autosave(path, text, was)` | whether it was written: only when the file on disk still reads `was` |
 | `file_create(path, kind)` / `file_rename(from, to)` / `file_delete(path)` / `file_import(sourcePaths, destDir)` | updated tree |
-| `project_index()` | labels, citation keys, and each reference's authors, year and title |
+| `project_index()` | labels, citation keys, each reference's authors, year and title, and the `.tex` files the document does not read (`apart`; none when that cannot be told) |
 | `project_image(path)` | bytes of a picture in the project, for visual mode; the extension may be left out as in LaTeX |
 | `picture_add(bytes)` with the headers `x-dir` and `x-name` | the project path a pasted picture was given; the bytes are the request's body |
 | `picture_import(source, dir)` | the project path a picture dropped on the window was given |
@@ -133,9 +135,11 @@ Names are indicative; keep the grouping. All paths in arguments are relative to 
 
 | Command | Returns |
 |---|---|
-| `compile_run()` | `{ ok, diagnostics[], pdfPath, durationMs }` |
+| `compile_run(alone?)` | `{ ok, diagnostics[], pdfPath, durationMs }`; with `alone`, of that file on its own |
 | `compile_cancel()` | — |
-| `pdf_read()` | bytes of the last successful PDF |
+| `pdf_read(alone?)` | bytes of the last successful PDF, of the document or of that file |
+| `drawing_find(path)` | the picture there is of a file the document does not read: the PDF of its name beside it, or its own compile's, whichever is newer, and whether the file has changed since |
+| `link_open(url)` | —; opens an `http`, `https` or `mailto` address from the PDF in the program for it, after the user has seen it |
 | events `compile://started`, `compile://log`, `compile://finished` | progress and streamed log lines |
 
 A diagnostic is `{ severity, file, line, message }`.
@@ -146,6 +150,8 @@ A diagnostic is `{ severity, file, line, message }`.
 |---|---|
 | `synctex_forward(file, line, column)` | `{ page, x, y, width, height }` in PDF points |
 | `synctex_inverse(page, x, y)` | `{ file, line }` |
+
+Each takes `alone` too, to look in the PDF of a file compiled on its own.
 
 **History**
 
@@ -224,6 +230,7 @@ Behaviour:
 
 - Only one compile runs at a time. A new request while one is running cancels it and starts again.
 - Unsaved editor buffers are written to disk before compiling.
+- A file compiled on its own (`run_alone` in `compile.rs`) with no `\documentclass` needs a document around it, which is made in memory or in `.emquad/alone/`, never in the project: a document of the project whose body only reads this file, or a file it is told the name of, is used as it is; otherwise the main file's settings with an `\input` of the file. The PDF, log and SyncTeX data go to `.emquad/alone/<path>/`, so the document's own are untouched.
 - On failure the previous PDF is kept and shown; `pdfPath` still points to it and `ok` is false.
 - Diagnostics come from parsing the compiler's output. Keep the parser in its own unit with fixture logs as tests, because log formats are irregular.
 
@@ -244,6 +251,7 @@ The compiler writes a `.synctex.gz` file next to the PDF. The app needs two look
 - Spelling: `spellModel.ts` blanks out everything that is not prose and returns the remaining words; `spell.ts` checks the ones in view and underlines the unknown ones. The dictionary itself (`spellCore.ts`) runs in a Web Worker (`spellWorker.ts`), so building a large one never holds up the window; a word not yet judged counts as right until the worker answers. While typing, the underlines move with the text and the document is read for words again after a 400 ms pause. The dictionary is imported only when spelling is on; the language is the open project's own (`spellcheck` in `.emquad/project.json`) when it has one, the app's otherwise.
 - Language server: `lsp.ts` gives the language client a workspace of its own (`ProjectWorkspace`), since the app shows one file at a time in one editor. When the server points into a file that is not shown, such as a definition elsewhere, the workspace opens that file's tab through the app and hands back the editor; a file outside the project is not opened.
 - Project index: `index.rs` also lists the packages each style or class file of the project's own loads, which the package checks of the table tools and the symbol panel follow, and reads `.bib` files the document names outside the project for citation names (only `.bib` files, only those named, never written). A name that points at another computer or a device (`//host/share/…`, `\\host\share\…`, `\\?\…`, `\\.\…`) is never looked up: on Windows, looking one up can make the computer contact that host and offer it the user's credentials. `project.rs` finds pictures in the folders `\graphicspath` names, inside the project.
+- The document's own commands in formulas: `ownMacros.ts` is pure and tested. It reads the definitions in the main file's settings and in the project's files those take in, and `inlineTex.ts` hands them to KaTeX, a copy for each formula. Commands with an optional argument are left out, as KaTeX has none.
 - Comments: `comments.ts` holds each comment's range in editor state and maps it through every edit; `commentAnchor.ts` finds a range from a comment's remembered words when a file is opened or reloaded. On save the editor reports the ranges that moved, and the backend records the new words.
 - The table editor. `tableModel.ts` is pure and tested on its own: `parseTable` reads a `tabular` into a grid (alignments, vertical bars, a rule per horizontal boundary, cells with their spans) or gives the reason it cannot; the actions (`merge`, `splitMerged`, `splitIntoColumns`, `splitIntoRows`, `insertRow`, `deleteRow`, `insertColumn`, `deleteColumn`, `setAlign`, `toggleBorders`, `setBorders`, `toggleEdge`, `toggleStyle`, `clearCells`, `pasteCells`) each return a new grid; `tableRemoval` and `ensurePackage` work out changes to the text around a table; `writeTable` writes it. `tableEditor.ts` is the widget: it holds no table of its own beyond what it last parsed from the source, turns each action into the smallest change to the document, and marks structural actions as undo steps of their own. Typing in a cell is committed on every keystroke, but only if what was typed reads back as that one cell. The same rule guards everything: `parseTable` accepts a table only if writing it and reading it again gives the identical grid, and the widget refuses any change whose result would not. A rule is stored as what is meant on a boundary; where a merged cell crosses it, the `\cline` pieces around the cell are worked out on writing. The widget handles its own keys and clicks; the editor around it ignores them. Its menus are put on the page itself, so the editor's scrolling never clips them. The app's toolbar reaches a table through `tableInput` in `tableEditor.ts`: when the keyboard leaves a table for the toolbar or a menu, the table it left (and the text selected in the cell being typed in) is remembered until the keyboard or the mouse goes anywhere else, and Bold, Italic and symbols act there.
 - Symbols. `symbols.ts` is pure and tested: the catalogue, a search over it, `mathAt` (whether a place in a text is inside a formula, `\text{…}` and verbatim taken into account) and `insertion` (what to write for a symbol there). `SymbolPicker.tsx` is the panel; `buffers.insertInline` writes the result into the editor or the table cell in use, with any package it needs, as one undo step. The recently used symbols are a setting (`recentSymbols`), written through `settings_update`.
@@ -252,7 +260,7 @@ The compiler writes a `.synctex.gz` file next to the PDF. The app needs two look
 - Document setup: `documentSetup.ts` is pure and tested. `readSetup` reads the page settings from the main file's preamble; `setupChange` writes them back as class options, `geometry`, `setspace`, font packages, `parskip` and `\pagestyle`, removing only the lines it writes, and returns the smallest change.
 - Files dropped on the window come as the window's drag-and-drop event, with their paths, since the webview is not given them. Adding files never replaces one: `file_import` refuses, copying nothing, when any name is taken or two of the files share one; `picture_add` and `picture_import` give a picture a name of its own (`plot-2.png`), keep the same picture once, write through a temporary file and put it in place only where no file is (`persist_noclobber`). Pictures are PNG, JPEG or PDF, at most 64 MB.
 - Visual mode's tables, figures and citations are widgets that replace their source range. A table gives way to its source only when the cursor is put inside it (**Edit source**), not when the cursor passes its edge. A figure's bytes come from `project_image`; a PDF figure is drawn with PDF.js. Citations are named from the project index.
-- Saving: explicit save and save-on-compile. External changes reported by `project://changed` reload a file silently if the buffer is clean, and prompt if it is dirty. `watch.rs` reports a burst of changes once it has settled (200 ms), leaving out the app's own saves (recorded by `file_write` with the file's size and time of change) and the temporary files a save passes through. Reading the project index again is asked for by saves and changes alike, and requests made while one runs collapse into one more.
+- Saving: explicit save, save-on-compile, and by itself two seconds after typing pauses (`autosave` in the settings). The last goes through `file_autosave`, which compares the file with what the editor last knew it to be and writes nothing when they differ; the user is then asked, as for any change from outside. Versions are kept on the same terms as after Ctrl+S. External changes reported by `project://changed` reload a file silently if the buffer is clean, and prompt if it is dirty. `watch.rs` reports a burst of changes once it has settled (200 ms), leaving out the app's own saves (recorded by `file_write` with the file's size and time of change) and the temporary files a save passes through. Reading the project index again is asked for by saves and changes alike, and requests made while one runs collapse into one more.
 
 ## Preview integration
 
@@ -260,6 +268,7 @@ The compiler writes a `.synctex.gz` file next to the PDF. The app needs two look
 - `src/shared/pdf.ts` opens every PDF, for the preview and for PDF figures, with one shared pdf.js worker; pdf.js itself is loaded when the first PDF is opened. The preview keeps its pages across a recompile and draws each new page aside before copying it in, so nothing goes blank; a page well out of view gives back its picture's memory.
 - The parsed SyncTeX of the last compile is kept in the window's session while its file is unchanged.
 - Render pages lazily as they scroll into view. Re-render on zoom.
+- Each page in view has pdf.js's text layer over its picture, unseen, and a button for each link. A link's address is never followed by the page itself: `link_open` checks it.
 - After a recompile, swap the document and restore the scroll position by page and offset.
 - Forward lookup scrolls to and briefly highlights the returned rectangle. A double-click (or modifier-click) on a page calls inverse lookup and moves the editor cursor.
 

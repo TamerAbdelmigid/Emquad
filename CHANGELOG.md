@@ -4,6 +4,25 @@ Each completed change set gets one numbered, dated section here before it lands 
 
 Versions 0.1.0 to 0.8.0 were numbered when this file was started, one for each change set that had landed; until then every file said 0.1.0.
 
+## 0.21.0 - 2026-12-27
+
+Your text is safer, figures and formulas show in Visual, and the PDF panel and file list do more.
+
+- Emquad saves what you type by itself when you pause, without recompiling. **Save by itself** in Settings turns it off. If another program changed the file meanwhile, Emquad asks before writing.
+- F5 and Ctrl+R no longer reload the window and lose unsaved text. F5 recompiles.
+- Closing a file with unsaved changes offers **Save**, not only to discard them. Ctrl+W closes the open file; Ctrl+Tab and Ctrl+Shift+Tab go through the open ones.
+- Selected text is clearly visible on the line the cursor is on, in every theme.
+- Going to another file and back keeps your place. Emquad also remembers, for each project, where you were in each file, the layout, and the folders you shut.
+- A figure kept in its own `.tex` file can be compiled on its own: the button says **Compile this file** when the document does not read it. In Visual its drawing is shown, with a note saying which PDF it comes from and whether the file has changed since.
+- Visual draws formulas that use your own commands, such as `\newcommand{\A}{\mathbf{A}}`.
+- On the page, a figure or table no longer shows its `\begin`, `\end` and `\centering`; a `\label` is a small flag, a `~` a space, and `\%` a percent sign.
+- Hundreds of false warnings about fonts are gone, and the same warning is listed once. Logs puts errors first, and clicking the number of warnings opens it.
+- An error in another file no longer takes you there when you save. Emquad says where it is, with a **Go to it** button.
+- In the PDF you can select and copy text, follow links, type a page number, zoom with Ctrl and the mouse wheel, and fit the page or its width.
+- The button that goes to your place in the PDF moved to the top of the PDF panel; it used to cover the edge of the editor.
+- In the file tree: click a picture or PDF to look at it, right-click for the menu, point at a name to read it whole, add files into any folder, and rename or move without typing a path.
+- The rows of the File outline are no longer squashed when there are many.
+
 ## 0.20.3 - 2026-11-01
 
 Emquad starts, shows History and handles large projects faster.
