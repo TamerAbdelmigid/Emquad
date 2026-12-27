@@ -25,4 +25,9 @@ labelNumbers: { [key in string]: Numbered },
  * The class the main file's document is of, such as "article" or "report"; empty when it
  * names none.
  */
-documentClass: string, };
+documentClass: string, 
+/**
+ * The `.tex` files the document does not read, such as the source of a figure it takes as a
+ * picture. Empty when it cannot be told for certain which it reads.
+ */
+apart: Array<string>, };

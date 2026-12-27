@@ -306,6 +306,13 @@ impl Project {
     pub fn build_dir(&self) -> PathBuf {
         self.data_dir().join("build")
     }
+    /// Where the output of compiling the file `rel` on its own is kept, apart from the document's.
+    pub fn alone_dir(&self, rel: &str) -> Result<PathBuf> {
+        let parts = clean_rel(rel)?;
+        Ok(parts
+            .iter()
+            .fold(self.data_dir().join("alone"), |p, c| p.join(c)))
+    }
     pub fn history_dir(&self) -> PathBuf {
         self.data_dir().join("history.git")
     }
@@ -612,6 +619,20 @@ impl Project {
         atomic_write(&self.resolve(rel)?, text.as_bytes())
     }
 
+    /// Write a file only if it still holds `was`, as saving while the user writes does: one that
+    /// another program has changed or taken away since is left as it is. Whether it was written.
+    pub fn write_if_unchanged(&self, rel: &str, text: &str, was: &str) -> Result<bool> {
+        let path = self.resolve(rel)?;
+        match fs::read(&path) {
+            Ok(bytes) if bytes == was.as_bytes() => {}
+            Ok(_) => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(Error::Io(e)),
+        }
+        atomic_write(&path, text.as_bytes())?;
+        Ok(true)
+    }
+
     pub fn create_entry(&self, rel: &str, is_dir: bool) -> Result<()> {
         let path = self.resolve(rel)?;
         if path.exists() {
@@ -833,6 +854,24 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_while_writing_never_writes_over_what_another_program_wrote() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = Project::create(&tmp.path().join("p"), "p", "article").unwrap();
+        p.write_file("a.tex", "one").unwrap();
+        assert!(p.write_if_unchanged("a.tex", "two", "one").unwrap());
+        assert_eq!(p.read_file("a.tex").unwrap().text.unwrap(), "two");
+        // Another program has written the file since.
+        p.write_file("a.tex", "theirs").unwrap();
+        assert!(!p.write_if_unchanged("a.tex", "three", "two").unwrap());
+        assert_eq!(p.read_file("a.tex").unwrap().text.unwrap(), "theirs");
+        // One taken away is not brought back.
+        fs::remove_file(p.root.join("a.tex")).unwrap();
+        assert!(!p.write_if_unchanged("a.tex", "three", "theirs").unwrap());
+        assert!(!p.root.join("a.tex").exists());
+        assert!(p.write_if_unchanged("../a.tex", "x", "x").is_err());
+    }
 
     #[test]
     fn rejects_paths_outside_the_project() {

@@ -17,7 +17,7 @@ import { HighlightStyle, StreamLanguage, bracketMatching, syntaxHighlighting } f
 import { stex } from "@codemirror/legacy-modes/mode/stex";
 import { type Diagnostic as CmDiagnostic, lintGutter, setDiagnostics } from "@codemirror/lint";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorSelection, EditorState, type Extension, type Text, Transaction, type TransactionSpec } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, type Extension, type StateEffect, type Text, Transaction, type TransactionSpec } from "@codemirror/state";
 import {
   EditorView,
   drawSelection,
@@ -55,7 +55,19 @@ let shownPath: string | null = null;
 /** The LaTeX beside the page, when the two are shown side by side: the same text, in plain source. */
 let source: EditorView | null = null;
 /** A change one side made and passes to the other, which must not pass it back. */
-let handlers = { save: () => {}, compile: () => {}, comment: () => {}, equation: () => {}, link: () => {} };
+let handlers = {
+  save: () => {},
+  compile: () => {},
+  comment: () => {},
+  equation: () => {},
+  link: () => {},
+  /** A file was changed and is not saved. */
+  edited: () => {},
+  /** The cursor, or what is on screen, moved. */
+  moved: () => {},
+};
+/** Where each file not on screen was left: the first place in view, and that view exactly. */
+const leftAt = new Map<string, { top: number; view: StateEffect<unknown> }>();
 /** Holds visual mode's extensions, or nothing, in every file's state. */
 const visual = new Compartment();
 let visualOn = false;
@@ -126,6 +138,7 @@ function unsaved(path: string, doc: Text): boolean {
 
 /** Show whether a file has changes not saved, on its tab. */
 function markDirty(path: string, dirty: boolean) {
+  if (dirty) handlers.edited();
   const s = store();
   if (s.tabs.some((tab) => tab.path === path && tab.dirty !== dirty)) {
     s.set({ tabs: s.tabs.map((tab) => (tab.path === path ? { ...tab, dirty } : tab)) });
@@ -173,10 +186,11 @@ const theme = EditorView.theme(
     ".cm-line": { padding: "0 18px 0 6px" },
     ".cm-gutters": { backgroundColor: "transparent", color: "var(--scr-num)", border: "none" },
     ".cm-lineNumbers .cm-gutterElement": { padding: "0 10px 0 14px", minWidth: "44px" },
-    ".cm-activeLine": { backgroundColor: "var(--scr-cur)" },
+    // Seen through, as the selection is drawn behind the line.
+    ".cm-activeLine": { backgroundColor: "var(--scr-cur-over)" },
     ".cm-activeLineGutter": { backgroundColor: "var(--scr-cur)", color: "var(--acc)" },
     ".cm-cursor": { borderLeftColor: "var(--acc)", borderLeftWidth: "2px" },
-    "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground": { backgroundColor: "#2F3F6B" },
+    "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground": { backgroundColor: "var(--scr-sel)" },
     ".cm-selectionMatch": { backgroundColor: "#3A3D43" },
     ".cm-matchingBracket": { backgroundColor: "#3A3D43", outline: "1px solid #5C5F66" },
     ".cm-tooltip": { backgroundColor: "#1B1D21", color: "var(--scr-tx)", border: "1px solid #34373D", borderRadius: "8px", overflow: "hidden" },
@@ -285,12 +299,14 @@ function extensions(path: string): Extension[] {
       ...completionKeymap,
       indentWithTab,
     ]),
+    EditorView.domEventObservers({ scroll: () => handlers.moved() }),
     EditorView.updateListener.of((update) => {
       if (update.docChanged) markDirty(path, unsaved(path, update.state.doc));
       if (update.selectionSet || update.docChanged) {
         const head = update.state.selection.main.head;
         const line = update.state.doc.lineAt(head);
         store().set({ cursor: { line: line.number, column: head - line.from + 1 }, selecting: !update.state.selection.main.empty });
+        handlers.moved();
       }
     }),
   ];
@@ -456,12 +472,14 @@ export const buffers = {
   close(path: string) {
     states.delete(path);
     saved.delete(path);
+    leftAt.delete(path);
     if (shownPath === path) shownPath = null;
   },
 
   closeAll() {
     states.clear();
     saved.clear();
+    leftAt.clear();
     shownPath = null;
   },
 
@@ -471,9 +489,11 @@ export const buffers = {
     if (!state) return;
     const text = state.doc.toString();
     const wasSaved = saved.get(from);
+    const place = buffers.placeOf(from);
     buffers.close(from);
     buffers.open(to, text);
     if (wasSaved !== undefined) saved.set(to, wasSaved);
+    if (place) buffers.setPlace(to, place);
   },
 
   current(path: string): EditorState | undefined {
@@ -481,6 +501,32 @@ export const buffers = {
   },
 
   text: (path: string) => buffers.current(path)?.doc.toString(),
+
+  /** A file's text as last read from or written to disk. */
+  savedText: (path: string) => saved.get(path),
+
+  /** Whether a file has changes not saved. */
+  unsaved(path: string): boolean {
+    const state = buffers.current(path);
+    return state !== undefined && unsaved(path, state.doc);
+  },
+
+  /** Where a file is left: its cursor, and the first place in view when that is known. */
+  placeOf(path: string): { head: number; top?: number } | null {
+    const state = buffers.current(path);
+    if (!state) return null;
+    const top = shownPath === path && view ? view.lineBlockAtHeight(view.scrollDOM.scrollTop).from : leftAt.get(path)?.top;
+    return { head: state.selection.main.head, top };
+  },
+
+  /** Put a file, not on screen yet, where it was left. */
+  setPlace(path: string, place: { head: number; top?: number }) {
+    const state = states.get(path);
+    if (!state || shownPath === path) return;
+    const inside = (at: number) => Math.max(0, Math.min(Math.round(at) || 0, state.doc.length));
+    states.set(path, state.update({ selection: EditorSelection.cursor(inside(place.head)) }).state);
+    if (place.top !== undefined) leftAt.set(path, { top: inside(place.top), view: EditorView.scrollIntoView(inside(place.top), { y: "start", yMargin: 0 }) });
+  },
 
   markSaved(path: string, text: string) {
     saved.set(path, text);
@@ -514,7 +560,9 @@ export const buffers = {
 
   /** Keep the visible state before the view shows something else. */
   stash() {
-    if (view && shownPath && states.has(shownPath)) states.set(shownPath, view.state);
+    if (!view || !shownPath || !states.has(shownPath)) return;
+    states.set(shownPath, view.state);
+    leftAt.set(shownPath, { top: view.lineBlockAtHeight(view.scrollDOM.scrollTop).from, view: view.scrollSnapshot() });
   },
 
   show(path: string | null) {
@@ -528,6 +576,9 @@ export const buffers = {
     if (!source && linkedIn(view.state)) view.dispatch({ effects: setLinked.of(null) });
     const outOfDate = path ? redrawWhenShown.delete(path) : false;
     if (path && visualOn && (outOfDate || drawingStale(view.state))) view.dispatch({ effects: redrawVisual.of(null) });
+    // The file as it was left, not from its top.
+    const left = path ? leftAt.get(path) : undefined;
+    if (left) view.dispatch({ effects: left.view });
     if (state) view.focus();
   },
 

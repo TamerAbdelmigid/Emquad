@@ -4,15 +4,16 @@ use crate::error::{Error, Result};
 use crate::project::Project;
 use regex::Regex;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
+use std::time::{Duration, Instant, SystemTime};
 use ts_rs::TS;
 
-#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct Diagnostic {
@@ -245,8 +246,30 @@ fn relay(
     }
 }
 
-/// Run one compile. `running` holds the child's process id while it runs so another thread can
-/// cancel it; `on_log` receives output lines as they arrive.
+/// What a compile reads, and where its output goes.
+struct Target {
+    /// The folder the compiler runs in, which the names in the document are relative to.
+    cwd: PathBuf,
+    input: Input,
+    out: PathBuf,
+    /// The project file a message that names no file is about.
+    about: String,
+}
+
+enum Input {
+    /// A document of the project, by its name in `cwd`.
+    File(String),
+    /// A document made for the compile, never written among the user's files, and the project
+    /// file whose lines its own lines are, if they are any file's.
+    Made { text: String, lines_of: String },
+}
+
+/// The names a document made for a compile goes by: Tectonic's for one it reads from its
+/// standard input, and ours for the file another compiler reads.
+const MADE: [&str; 2] = ["texput", "alone"];
+
+/// Run one compile of the project's document. `running` holds the child's process id while it
+/// runs so another thread can cancel it; `on_log` receives output lines as they arrive.
 pub fn run(
     project: &Project,
     engine: &dyn Engine,
@@ -260,25 +283,284 @@ pub fn run(
         ));
     }
     let main = project.resolve(&project.info.main_file)?;
-    let (cwd, main_name) = (
-        main.parent().unwrap_or(&project.root),
-        main.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default(),
+    let target = Target {
+        cwd: folder_of(project, &main),
+        input: Input::File(name_of(&main)),
+        out: project.build_dir(),
+        about: project.info.main_file.clone(),
+    };
+    run_target(project, engine, running, on_log, &target)
+}
+
+/// Compile one `.tex` file of the project on its own, such as the drawing of one figure: into a
+/// PDF of its own, leaving the document's as it is.
+pub fn run_alone(
+    project: &Project,
+    rel: &str,
+    engine: &dyn Engine,
+    running: &Arc<Mutex<Option<u32>>>,
+    on_log: &(dyn Fn(&[String]) + Sync),
+) -> Result<BuildOutput> {
+    run_target(project, engine, running, on_log, &alone(project, rel)?)
+}
+
+fn folder_of(project: &Project, file: &Path) -> PathBuf {
+    file.parent().unwrap_or(&project.root).to_path_buf()
+}
+
+fn name_of(file: &Path) -> String {
+    file.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The folder a file compiled on its own was compiled in.
+pub fn alone_folder(project: &Project, rel: &str) -> Result<PathBuf> {
+    Ok(alone(project, rel)?.cwd)
+}
+
+/// The PDF of the last time the file `rel` was compiled on its own.
+pub fn alone_pdf(project: &Project, rel: &str) -> Option<PathBuf> {
+    let mut newest: Option<(SystemTime, PathBuf)> = None;
+    for entry in fs::read_dir(project.alone_dir(rel).ok()?).ok()?.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "pdf")
+            && let Ok(at) = entry.metadata().and_then(|m| m.modified())
+            && newest.as_ref().is_none_or(|(was, _)| at > *was)
+        {
+            newest = Some((at, path));
+        }
+    }
+    newest.map(|(_, path)| path)
+}
+
+/// A picture of what a `.tex` file draws.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Drawing {
+    /// The project's own PDF of the file, by its path; null for the one made by compiling the
+    /// file on its own.
+    pub file: Option<String>,
+    /// The file has been changed since the picture was made.
+    pub outdated: bool,
+}
+
+/// The newest picture there is of what the file `rel` draws: the PDF of the same name kept
+/// beside it, as figures usually are, or the one from compiling it on its own.
+pub fn drawing(project: &Project, rel: &str) -> Result<Option<Drawing>> {
+    let time = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    let source = project.resolve(rel)?;
+    let beside = Path::new(rel).with_extension("pdf");
+    let beside = beside.to_string_lossy().replace('\\', "/");
+    let kept = time(&project.resolve(&beside)?).map(|at| (at, Some(beside)));
+    let made = alone_pdf(project, rel)
+        .and_then(|p| time(&p))
+        .map(|at| (at, None));
+    let newest = match (kept, made) {
+        (Some(kept), Some(made)) => Some(if made.0 >= kept.0 { made } else { kept }),
+        (kept, made) => kept.or(made),
+    };
+    Ok(newest.map(|(at, file)| Drawing {
+        file,
+        // Files copied together may be a moment apart, in either order.
+        outdated: time(&source).is_some_and(|s| s > at + Duration::from_secs(2)),
+    }))
+}
+
+/// `path`, a file or folder of the project, as a document compiled in the folder `from` names it.
+fn seen_from(from: &Path, path: &Path) -> String {
+    let (from, to): (Vec<_>, Vec<_>) = (from.components().collect(), path.components().collect());
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut out: Vec<String> = vec!["..".into(); from.len() - shared];
+    out.extend(
+        to[shared..]
+            .iter()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned()),
     );
-    let build = project.build_dir();
-    fs::create_dir_all(&build)?;
+    out.join("/")
+}
+
+/// How to compile the file `rel` on its own:
+/// 1. A document of its own, with a `\documentclass`, as it is.
+/// 2. A piece another document of the project is there to print, one with nothing in it but that
+///    piece or that takes the piece's name from a command, `\input{figures/\whichfigure}`,
+///    through that document.
+/// 3. Any other piece, with the settings at the top of the main file.
+fn alone(project: &Project, rel: &str) -> Result<Target> {
+    static CLASS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\\documentclass\s*[\[{]").unwrap());
+    static BODY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\begin\s*\{document\}").unwrap());
+    static INPUT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\\(?:input|include)\s*\{\s*([^{}]*?)\s*\}").unwrap());
+    static HEADING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\\(?:part|chapter|section|subsection|subsubsection)\b").unwrap()
+    });
+    if !rel.to_ascii_lowercase().ends_with(".tex") {
+        return Err(Error::app(
+            "not_tex",
+            "Only a .tex file can be compiled on its own",
+        ));
+    }
+    let file = project.resolve(rel)?;
+    let read = |path: &Path| -> Result<String> {
+        let bytes = fs::read(path)?;
+        crate::project::as_text(&bytes)
+            .map(str::to_string)
+            .ok_or_else(|| Error::app("not_text", format!("{rel} is not a text file")))
+    };
+    // Without comments, every line where it was.
+    let bare = |text: &str| -> String {
+        text.lines()
+            .map(crate::index::uncomment)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let text = bare(&read(&file)?);
+    let target = |cwd: PathBuf, input: Input| -> Result<Target> {
+        Ok(Target {
+            cwd,
+            input,
+            out: project.alone_dir(rel)?,
+            about: rel.to_string(),
+        })
+    };
+    if CLASS.is_match(&text) || BODY.is_match(&text) {
+        return target(folder_of(project, &file), Input::File(name_of(&file)));
+    }
+
+    let main = project.resolve(&project.info.main_file)?;
+    for (other, path) in project.walk_files()? {
+        if !other.ends_with(".tex") || path == main || path == file {
+            continue;
+        }
+        let Ok(source) = read(&path).map(|t| bare(&t)) else {
+            continue;
+        };
+        let Some(body) = BODY.find(&source).filter(|_| CLASS.is_match(&source)) else {
+            continue;
+        };
+        let cwd = folder_of(project, &path);
+        let piece = seen_from(&cwd, &file.with_extension(""));
+        let inputs: Vec<&str> = INPUT
+            .captures_iter(&source[body.end()..])
+            .filter_map(|c| c.get(1))
+            .map(|m| m.as_str().trim_end_matches(".tex"))
+            .collect();
+        let [only] = inputs[..] else { continue };
+        let own_name = name_of(&path);
+        if only.trim_start_matches("./").eq_ignore_ascii_case(&piece) {
+            return target(cwd, Input::File(own_name));
+        }
+        // The command is given the piece's name first, which a \providecommand then leaves be.
+        if let Some((folder, command)) = only.rsplit_once('\\')
+            && let Some(stem) = piece.strip_prefix(folder.trim_start_matches("./"))
+            && !stem.contains('/')
+            && command.chars().all(|c| c.is_ascii_alphabetic())
+            && Regex::new(&format!(r"\\providecommand\s*\{{?\s*\\{command}\b"))
+                .is_ok_and(|r| r.is_match(&source))
+        {
+            let made = format!(
+                "\\def\\{command}{{{stem}}}\\input{{{}}}\n",
+                own_name.trim_end_matches(".tex")
+            );
+            return target(
+                cwd,
+                Input::Made {
+                    text: made,
+                    lines_of: String::new(),
+                },
+            );
+        }
+    }
+
+    let source = read(&main)?;
+    let bare_source = bare(&source);
+    let Some(line) = BODY
+        .find(&bare_source)
+        .map(|m| bare_source[..m.start()].matches('\n').count())
+    else {
+        return Err(Error::app(
+            "no_settings",
+            format!(
+                "{rel} is a piece of a document, and {} has no \\begin{{document}} to take the settings from.",
+                project.info.main_file
+            ),
+        ));
+    };
+    let cwd = folder_of(project, &main);
+    let mut made: String = source
+        .lines()
+        .take(line)
+        .flat_map(|l| [l, "\n"])
+        .collect::<String>();
+    made.push_str("\\begin{document}\n");
+    // A drawing is printed with nothing around it.
+    if !HEADING.is_match(&text) {
+        made.push_str("\\pagestyle{empty}\n");
+    }
+    made.push_str(&format!(
+        "\\input{{{}}}\n\\end{{document}}\n",
+        seen_from(&cwd, &file.with_extension(""))
+    ));
+    target(
+        cwd,
+        Input::Made {
+            text: made,
+            lines_of: project.info.main_file.clone(),
+        },
+    )
+}
+
+fn run_target(
+    project: &Project,
+    engine: &dyn Engine,
+    running: &Arc<Mutex<Option<u32>>>,
+    on_log: &(dyn Fn(&[String]) + Sync),
+    target: &Target,
+) -> Result<BuildOutput> {
+    let build = &target.out;
+    fs::create_dir_all(build)?;
     let started = Instant::now();
 
-    let mut command = engine.command(main_name, &build);
+    let by_input = engine.name() == "tectonic";
+    let (main_name, job) = match &target.input {
+        Input::File(name) => (
+            name.clone(),
+            Path::new(name)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        ),
+        // Tectonic looks for a document's files beside it, so one made for the compile is given
+        // to it as input, to be read as if it were in the folder it runs in.
+        Input::Made { .. } if by_input => ("-".to_string(), MADE[0].to_string()),
+        Input::Made { text, .. } => {
+            let made = build.join(MADE[1]).with_extension("tex");
+            fs::write(&made, text)?;
+            (made.to_string_lossy().into_owned(), MADE[1].to_string())
+        }
+    };
+    let typed = match &target.input {
+        Input::Made { text, .. } if by_input => Some(text.clone()),
+        _ => None,
+    };
+    let pdf = build.join(format!("{job}.pdf"));
+
+    let mut command = engine.command(&main_name, build);
     // A project that was given packages by a bundle compiles from its own store of them.
     let own_packages = crate::packages::project_cache(project);
     if engine.name() == "tectonic" && own_packages.is_dir() {
         command.env("TECTONIC_CACHE_DIR", &own_packages);
     }
     quiet(&mut command)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
+        .current_dir(&target.cwd)
+        .stdin(if typed.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|e| {
@@ -288,6 +570,12 @@ pub fn run(
         )
     })?;
     *running.lock().unwrap() = Some(child.id());
+    if let (Some(text), Some(mut input)) = (typed, child.stdin.take()) {
+        // On a thread of its own: a compiler that stops early closes its end, which is no error.
+        std::thread::spawn(move || {
+            let _ = input.write_all(text.as_bytes());
+        });
+    }
 
     let (tx, rx) = mpsc::channel::<String>();
     let mut readers = Vec::new();
@@ -318,14 +606,15 @@ pub fn run(
     let cancelled = running.lock().unwrap().take().is_none();
 
     // The engine's own log file is more complete than what it prints, when it exists.
-    let log_file = pdf_path(project).with_extension("log");
-    let log = fs::read(&log_file)
+    let log = fs::read(build.join(format!("{job}.log")))
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
-    let mut diagnostics = parse_log(&format!("{log}\n{output}"), &project.info.main_file);
-    diagnostics.dedup();
+    let mut diagnostics = parse_log(&format!("{log}\n{output}"), &target.about);
+    place_files(&mut diagnostics, project, target);
+    let mut seen = HashSet::new();
+    diagnostics.retain(|d| seen.insert(d.clone()));
     explain_missing_files(&mut diagnostics, engine.name());
-    let has_pdf = pdf_path(project).is_file();
+    let has_pdf = pdf.is_file();
     let ok = !cancelled
         && status.success()
         && has_pdf
@@ -338,6 +627,31 @@ pub fn run(
         has_pdf,
         duration_ms: started.elapsed().as_millis() as u64,
     })
+}
+
+/// Name each message's file as the project does: the compiler names it from the folder it ran in,
+/// and names a document made for the compile, whose lines may be those of a file of the project.
+fn place_files(diagnostics: &mut [Diagnostic], project: &Project, target: &Target) {
+    for d in diagnostics {
+        let stem = Path::new(&d.file)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if let Input::Made { lines_of, .. } = &target.input
+            && (MADE.contains(&stem.as_str()) || d.file == "-.tex" || d.file == "<input>.tex")
+        {
+            if lines_of.is_empty() {
+                (d.file, d.line) = (target.about.clone(), 0);
+            } else {
+                d.file = lines_of.clone();
+            }
+            continue;
+        }
+        let from_folder = crate::synctex::normalise(&d.file, &target.cwd, &project.root);
+        if from_folder != d.file && project.root.join(&from_folder).is_file() {
+            d.file = from_folder;
+        }
+    }
 }
 
 fn clean_file(raw: &str, main_file: &str) -> String {
@@ -387,6 +701,10 @@ pub fn parse_log(log: &str, main_file: &str) -> Vec<Diagnostic> {
     // "! Undefined control sequence." followed some lines later by "l.12 \foo"
     let bang = Regex::new(r"^! (.+)$").unwrap();
     let l_dot = Regex::new(r"^l\.(\d+)").unwrap();
+    // "warning: main.tex:49: Requested font "ntxsym" at 6.0pt" and " -> ntxsym", which Tectonic
+    // prints for each font it loads under the name it was asked for: hundreds of them for one
+    // package of fonts, and none a fault.
+    let font_notice = Regex::new(r#"^(?:Requested font ".*" at [\d.]+pt|-> .*)$"#).unwrap();
 
     let lines: Vec<&str> = log.lines().collect();
     let mut out: Vec<Diagnostic> = Vec::new();
@@ -394,6 +712,9 @@ pub fn parse_log(log: &str, main_file: &str) -> Vec<Diagnostic> {
     let mut unplaced: Vec<Diagnostic> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         if let Some(c) = tectonic.captures(line) {
+            if font_notice.is_match(c[4].trim()) {
+                continue;
+            }
             seen_file_line_errors |= &c[1] == "error";
             out.push(Diagnostic {
                 severity: c[1].to_string(),
@@ -578,6 +899,148 @@ mod tests {
         explain_missing_files(&mut found, "tectonic");
         assert!(found[0].message.starts_with(&plain));
         assert!(found[0].message.contains("check the internet connection"));
+    }
+
+    #[test]
+    fn the_fonts_tectonic_loads_are_no_warnings() {
+        let log = "warning: main.tex:49: Requested font \"ntx-Bold-tlf-ot1\" at 6.0pt\nwarning: main.tex:49:  -> ntx-Bold-tlf-ot1\nwarning: main.tex:50: Overfull \\hbox (2.0pt too wide) in paragraph\n";
+        assert_eq!(
+            parse_log(log, "main.tex"),
+            [d(
+                "warning",
+                "main.tex",
+                50,
+                "Overfull \\hbox (2.0pt too wide) in paragraph"
+            )]
+        );
+    }
+
+    fn paper(files: &[(&str, &str)]) -> (tempfile::TempDir, Project) {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = Project::create(&tmp.path().join("p"), "p", "article").unwrap();
+        for (path, text) in files {
+            project.write_file(path, text).unwrap();
+        }
+        (tmp, project)
+    }
+
+    fn made(target: &Target) -> &str {
+        match &target.input {
+            Input::Made { text, .. } => text,
+            Input::File(name) => panic!("compiled as it is: {name}"),
+        }
+    }
+
+    #[test]
+    fn a_document_of_its_own_is_compiled_as_it_is() {
+        let (_tmp, p) = paper(&[(
+            "figures/a.tex",
+            "\\documentclass{standalone}\n\\begin{document}A\\end{document}\n",
+        )]);
+        let t = alone(&p, "figures/a.tex").unwrap();
+        assert!(matches!(&t.input, Input::File(n) if n == "a.tex"));
+        assert_eq!(t.cwd, p.root.join("figures"));
+        assert!(t.out.starts_with(p.data_dir()) && t.out != p.build_dir());
+        assert!(alone(&p, "references.bib").is_err() && alone(&p, "../x.tex").is_err());
+    }
+
+    #[test]
+    fn a_drawing_is_compiled_through_the_document_made_to_print_it() {
+        let driver = "% \\input{figures/no}\n\\providecommand{\\whichfigure}{map}\n\\documentclass{standalone}\n\\input{figures/style}\n\\begin{document}\n\\input{figures/\\whichfigure}\n\\end{document}\n";
+        let (_tmp, p) = paper(&[
+            ("draw.tex", driver),
+            (
+                "figures/schematic.tex",
+                "\\begin{tikzpicture}\\end{tikzpicture}\n",
+            ),
+            ("other/x.tex", "Words.\n"),
+        ]);
+        let t = alone(&p, "figures/schematic.tex").unwrap();
+        assert_eq!(made(&t), "\\def\\whichfigure{schematic}\\input{draw}\n");
+        assert_eq!(t.cwd, p.root);
+        // One in another folder is not that document's to print.
+        assert!(made(&alone(&p, "other/x.tex").unwrap()).contains("\\input{other/x}"));
+
+        p.write_file(
+            "draw.tex",
+            &driver.replace("\\whichfigure}\n\\end", "schematic}\n\\end"),
+        )
+        .unwrap();
+        let t = alone(&p, "figures/schematic.tex").unwrap();
+        assert!(matches!(&t.input, Input::File(n) if n == "draw.tex"));
+    }
+
+    #[test]
+    fn any_other_piece_is_compiled_with_the_documents_settings_and_its_errors_are_on_their_lines() {
+        let main = "\\documentclass{article}\n% \\begin{document}\n\\usepackage{amsmath}\n\\begin{document}\nHello.\n\\end{document}\n";
+        let (_tmp, p) = paper(&[
+            ("main.tex", main),
+            ("parts/one.tex", "\\section{One}\n"),
+            ("parts/two.tex", "Two.\n"),
+        ]);
+        let t = alone(&p, "parts/one.tex").unwrap();
+        assert_eq!(
+            made(&t),
+            "\\documentclass{article}\n% \\begin{document}\n\\usepackage{amsmath}\n\\begin{document}\n\\input{parts/one}\n\\end{document}\n"
+        );
+        assert!(made(&alone(&p, "parts/two.tex").unwrap()).contains("\\pagestyle{empty}"));
+        let mut found = [
+            d("error", "texput.tex", 3, "File not found"),
+            d("error", "parts/one.tex", 1, "Undefined control sequence"),
+        ];
+        place_files(&mut found, &p, &t);
+        assert_eq!(
+            (
+                found[0].file.as_str(),
+                found[0].line,
+                found[1].file.as_str()
+            ),
+            ("main.tex", 3, "parts/one.tex")
+        );
+        // What the compiler names from the folder it ran in is named from the project's.
+        let own = Target {
+            cwd: p.root.join("parts"),
+            input: Input::File("one.tex".into()),
+            out: p.build_dir(),
+            about: "parts/one.tex".into(),
+        };
+        let mut found = [
+            d("error", "two.tex", 1, "x"),
+            d("error", "../main.tex", 1, "x"),
+        ];
+        place_files(&mut found, &p, &own);
+        assert_eq!(
+            (found[0].file.as_str(), found[1].file.as_str()),
+            ("parts/two.tex", "main.tex")
+        );
+    }
+
+    #[test]
+    fn a_file_is_drawn_from_the_newest_picture_of_it() {
+        let (_tmp, p) = paper(&[("figures/a.tex", "x")]);
+        assert_eq!(drawing(&p, "figures/a.tex").unwrap(), None);
+        let aged = |path: PathBuf, seconds: u64| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let file = fs::File::create(&path).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(seconds))
+                .unwrap();
+        };
+        aged(p.root.join("figures/a.pdf"), 100);
+        assert_eq!(
+            drawing(&p, "figures/a.tex").unwrap(),
+            Some(Drawing {
+                file: Some("figures/a.pdf".into()),
+                outdated: true
+            })
+        );
+        aged(p.alone_dir("figures/a.tex").unwrap().join("texput.pdf"), 0);
+        assert_eq!(
+            drawing(&p, "figures/a.tex").unwrap(),
+            Some(Drawing {
+                file: None,
+                outdated: false
+            })
+        );
     }
 
     #[test]
