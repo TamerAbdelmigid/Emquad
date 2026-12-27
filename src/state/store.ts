@@ -85,11 +85,13 @@ export interface State {
   /** Bumped whenever there is a new PDF to show. */
   pdfVersion: number;
   highlight: Highlight | null;
+  /** The PDF panel's search box is open; another number each time it is asked for, 0 when it is shut. */
+  pdfFind: number;
   /** Imported bundles still waiting for review. */
   pendingReviews: number;
   /** Bundle to select when History opens. */
   focusBundle: string | null;
-  dialog: null | "export" | "logs" | "settings" | "newProject" | "shortcuts" | "setup" | "cite" | "reference" | "citationStyle" | "equation" | "crossReference" | "link" | "packages" | "myCommands" | "picture";
+  dialog: null | "export" | "logs" | "settings" | "newProject" | "shortcuts" | "setup" | "cite" | "reference" | "citationStyle" | "equation" | "crossReference" | "link" | "packages" | "myCommands" | "picture" | "about";
   /** The picture or PDF of the project the picture dialog shows. */
   picture: string | null;
   /** Folders shut in the file tree. */
@@ -140,6 +142,7 @@ export const useStore = create<State>((set) => ({
   log: [],
   pdfVersion: 0,
   highlight: null,
+  pdfFind: 0,
   pendingReviews: 0,
   focusBundle: null,
   dialog: null,

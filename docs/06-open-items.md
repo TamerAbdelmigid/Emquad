@@ -19,7 +19,7 @@ The limits users will meet are also listed, in user terms, under "Known limitati
 
 ### The PDF panel and History
 
-- **Searching the PDF** is not offered; its text can be selected and copied.
+- **Searching the PDF** does not find accented letters that LaTeX draws as a letter and an accent apart, as pdfTeX does without `\usepackage[T1]{fontenc}`.
 - **History** shows a changed file whole, without folding what did not change, and its versions cannot be searched.
 
 ### Table editor
@@ -73,7 +73,8 @@ Not built in 0.15.0–0.19.0, from `mockup/proposal-visual-word.html`: a ruler w
 
 ### Language server and compiler
 
-- **Rename (F2) changes only the file on screen.** The editor shows one file at a time, and the language server's edits to other files (the `\ref`s of a renamed `\label`) are not applied. The references panel also closes after the first jump into another file.
+- **The references panel** closes after the first jump into another file.
+- **Undoing a rename** undoes it in the open files only, one at a time; History has the project from before.
 - **A document that names a file on another computer.** The app never looks up a `.bib` name that points at a network share, but texlab, and the compiler when the user compiles, read the files a document names wherever they are. A project from someone else that names `//host/share/…` could make them contact that computer.
 
 ### Speed
@@ -96,6 +97,4 @@ Not built in 0.15.0–0.19.0, from `mockup/proposal-visual-word.html`: a ruler w
 
 ## Suggested order
 
-1. The versions planned after 0.8.2, in `05-implementation-plan.md`.
-2. Apply the language server's edits to other files, so rename works across a project.
-3. Add prose commands to `PROSE` as users meet them.
+1. Add prose commands to `PROSE` as users meet them.

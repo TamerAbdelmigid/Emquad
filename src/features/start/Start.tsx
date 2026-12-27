@@ -6,6 +6,7 @@ interface Props {
   onChoose: () => void;
   onNew: () => void;
   onImport: () => void;
+  onAbout: () => void;
 }
 
 export function Start(p: Props) {
@@ -48,6 +49,9 @@ export function Start(p: Props) {
             ))}
           </div>
         </div>
+        <button className="start-about" onClick={p.onAbout}>
+          About Emquad
+        </button>
       </div>
     </div>
   );

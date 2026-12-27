@@ -75,8 +75,8 @@ The page view draws your document as it will print: headings, bold and italic, t
 
 - Syntax highlighting, completion for commands, environments, labels and citation keys, and `\end{…}` added for you.
 - Errors are marked on their line and **explained in plain words**, with a one-click fix where the fix is certain, such as adding a missing `\usepackage`.
-- Go to definition, find references and rename labels (through the texlab language server).
-- **Jump between source and PDF** in both directions.
+- Go to definition, find references, and rename a label, citation or command in every file at once (through the texlab language server).
+- **Jump between source and PDF** in both directions, and search the words of the PDF.
 - Spell checking in English, French, Spanish, Dutch and Russian.
 - A symbol panel of Greek letters, operators, arrows and more, searchable by name.
 
@@ -161,7 +161,7 @@ Yes, free and open source under the MIT licence, for personal, academic and comm
 - 📝 **[Changelog](CHANGELOG.md):** what each version changed.
 - 🐞 **[Report a problem or suggest a feature](https://github.com/TamerAbdelmigid/Emquad/issues)**
 
-Current version: `0.21.1`.
+Current version: `0.22.0`.
 
 ## For developers
 

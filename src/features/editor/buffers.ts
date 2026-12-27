@@ -93,6 +93,10 @@ const visualExtension = () => (visualOn ? (pageOn ? visualPage : visualMode) : [
 /** Holds the spelling checker's extensions, or nothing. */
 const spell = new Compartment();
 let spellOn = false;
+/** Holds the language server's extensions, or the built-in completion without it. */
+const server = new Compartment();
+// With the language server, completion comes from it; without, from the built-in lists.
+const serverExtension = (path: string) => [autocompletion({ override: [lspActive() ? serverCompletionSource : complete] }), lspFor(path)];
 /** Files whose visual drawing is out of date, drawn again when they are next shown. */
 const redrawWhenShown = new Set<string>();
 /** The project's comments, to place in each file as it is opened. */
@@ -277,9 +281,7 @@ function extensions(path: string): Extension[] {
     lintGutter(),
     StreamLanguage.define(stex),
     syntaxHighlighting(highlight),
-    // With the language server, completion comes from it; without, from the built-in lists.
-    autocompletion({ override: [lspActive() ? serverCompletionSource : complete] }),
-    lspFor(path),
+    server.of(serverExtension(path)),
     visual.of(visualExtension()),
     pageFurniture,
     linkedBlock,
@@ -395,6 +397,11 @@ export const buffers = {
     pageOn = page;
     const effects = visual.reconfigure(visualExtension());
     for (const path of states.keys()) apply(path, { effects });
+  },
+
+  /** The language server started or stopped: connect every open file to it, or let it go. */
+  languageServerChanged() {
+    for (const path of states.keys()) apply(path, { effects: server.reconfigure(serverExtension(path)) });
   },
 
   /** Make a change to an open file, as one step of its undo history. */

@@ -350,21 +350,7 @@ fn start_project(
 
     // One language server per open project; the previous project's is stopped by replacing it,
     // once the new project is known to open.
-    let server = crate::lsp::find(&state.sidecar_dirs).and_then(|exe| {
-        let (messages, closed) = (app.clone(), app.clone());
-        let (to_messages, to_closed) = (label.clone(), label.clone());
-        crate::lsp::Server::start(
-            &exe,
-            &project.root,
-            move |message| {
-                let _ = messages.emit_to(to_messages.as_str(), "lsp://message", message);
-            },
-            move || {
-                let _ = closed.emit_to(to_closed.as_str(), "lsp://closed", ());
-            },
-        )
-        .ok()
-    });
+    let server = start_language_server(app, state, &label, &project.root);
     let language_server = server.is_some();
 
     let opened = OpenedProject {
@@ -381,6 +367,30 @@ fn start_project(
     *session.language_server.lock().unwrap() = server;
     *session.project.lock().unwrap() = Some(project);
     Ok(opened)
+}
+
+/// texlab for the project at `root`, its messages going to the window `label`; none when it is
+/// not installed or does not start.
+fn start_language_server(
+    app: &AppHandle,
+    state: &AppState,
+    label: &str,
+    root: &Path,
+) -> Option<crate::lsp::Server> {
+    let exe = crate::lsp::find(&state.sidecar_dirs)?;
+    let (messages, closed) = (app.clone(), app.clone());
+    let (to_messages, to_closed) = (label.to_string(), label.to_string());
+    crate::lsp::Server::start(
+        &exe,
+        root,
+        move |message| {
+            let _ = messages.emit_to(to_messages.as_str(), "lsp://message", message);
+        },
+        move || {
+            let _ = closed.emit_to(to_closed.as_str(), "lsp://closed", ());
+        },
+    )
+    .ok()
 }
 
 // ---------- references ----------
@@ -717,6 +727,20 @@ pub fn dictionary_add(state: State<AppState>, word: String) -> Result<Settings> 
             s.dictionary.push(word);
         }
     })
+}
+
+// ---------- problems ----------
+
+/// Write down something that went wrong in the page, in the record kept on this computer.
+#[tauri::command(async)]
+pub fn problem_record(state: State<AppState>, what: String) -> Result<()> {
+    Ok(crate::problems::record(&state.config_dir, &what)?)
+}
+
+/// The newest of what has gone wrong, for the user to read and send; empty when nothing has.
+#[tauri::command(async)]
+pub fn problems_recent(state: State<AppState>) -> String {
+    crate::problems::recent(&state.config_dir)
 }
 
 #[tauri::command(async)]
@@ -1193,7 +1217,7 @@ pub fn link_open(url: String) -> Result<()> {
     if !known || !plain {
         return Err(Error::app(
             "bad_link",
-            "Emquad opens only web and mail addresses from a PDF",
+            "Emquad opens only web and mail addresses",
         ));
     }
     let mut command = if cfg!(windows) {
@@ -1841,6 +1865,25 @@ pub fn lsp_send(window: tauri::Window, state: State<AppState>, message: String) 
             "The language server is not running",
         )),
     }
+}
+
+/// Start the language server again for the project at `root`, after it stopped by itself.
+/// Whether it is running.
+#[tauri::command(async)]
+pub fn lsp_restart(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<AppState>,
+    root: String,
+) -> Result<bool> {
+    let session = state.session(window.label());
+    // Not while another project is being opened: that starts a server of its own.
+    let _one_at_a_time = session.opening.lock().unwrap_or_else(|e| e.into_inner());
+    let project = current_at(&session, &root)?;
+    let server = start_language_server(&app, &state, window.label(), &project.root);
+    let running = server.is_some();
+    *session.language_server.lock().unwrap() = server;
+    Ok(running)
 }
 
 #[cfg(test)]

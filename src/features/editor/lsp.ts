@@ -10,10 +10,10 @@ import {
   findReferencesKeymap,
   hoverTooltips,
   jumpToDefinitionKeymap,
-  renameKeymap,
 } from "@codemirror/lsp-client";
 import type { ChangeSet, Extension, Text } from "@codemirror/state";
 import { type EditorView, keymap } from "@codemirror/view";
+import type { ServerEdit } from "./rename";
 
 let client: LSPClient | null = null;
 let root = "";
@@ -22,6 +22,12 @@ const handlers = new Set<(message: string) => void>();
 let display: (path: string) => Promise<EditorView | null> = async () => null;
 /** The project's paths as the app already spells them: its open tabs, then its files. */
 let knownPaths: () => readonly string[] = () => [];
+
+/** Renames what the cursor is on in every file; set by the app, since it changes files not open here. */
+let rename: (view: EditorView) => void = () => {};
+export function setRename(run: (view: EditorView) => void) {
+  rename = run;
+}
 
 /** How the app puts a project file in front of the user when the server points into it. */
 export function setDisplay(open: (path: string) => Promise<EditorView | null>, known: () => readonly string[]) {
@@ -147,7 +153,7 @@ export function startLsp(projectRoot: string, send: (message: string) => void) {
     timeout: 10000,
     sanitizeHTML: sanitize,
     workspace: (c) => new ProjectWorkspace(c),
-    extensions: [hoverTooltips(), keymap.of([...jumpToDefinitionKeymap, ...findReferencesKeymap, ...renameKeymap])],
+    extensions: [hoverTooltips(), keymap.of([...jumpToDefinitionKeymap, ...findReferencesKeymap, { key: "F2", run: (v) => (rename(v), true), preventDefault: true }])],
   }).connect(transport);
 }
 
@@ -161,5 +167,48 @@ export const lspActive = () => client !== null;
 
 /** What an editor for this file needs in order to talk to the server; nothing when it is absent. */
 export function lspFor(path: string): Extension {
-  return client ? client.plugin(fileUri(root, path), "latex") : [];
+  return client ? client.plugin(fileUri(root, path), languageOf(path)) : [];
+}
+
+/** What the server reads a file as: a .bib file read as LaTeX would have no citation keys in it. */
+export const languageOf = (path: string) => (/\.bib$/i.test(path) ? "bibtex" : "latex");
+
+/**
+ * Tell the server what a file not on screen says now. It would find out by itself, but a while
+ * after the file was saved, and until then answer for the text before.
+ */
+export function tellServer(path: string, text: string) {
+  const uri = fileUri(root, path);
+  if (!client || client.workspace.getFile(uri)) return;
+  client.notification("textDocument/didOpen", { textDocument: { uri, languageId: languageOf(path), version: 0, text } });
+  client.didClose(uri);
+}
+
+/** The name at the cursor that can be renamed, and whether it is a command's; null for other text. */
+export async function nameAt(view: EditorView): Promise<{ from: number; to: number; name: string; command: boolean } | null> {
+  const plugin = LSPPlugin.get(view);
+  if (!plugin) return null;
+  plugin.client.sync();
+  const doc = view.state.doc;
+  const { head } = view.state.selection.main;
+  // Just before the name, as on a command's backslash, or just after it, counts as on it.
+  for (const pos of [head, head - 1, head + 1]) {
+    if (pos < 0 || pos > doc.length) continue;
+    const params = { textDocument: { uri: plugin.uri }, position: plugin.toPosition(pos, doc) };
+    const range = await plugin.client.request<typeof params, ServerEdit["range"] | null>("textDocument/prepareRename", params);
+    if (!range) continue;
+    const [from, to] = [plugin.fromPosition(range.start, doc), plugin.fromPosition(range.end, doc)];
+    return { from, to, name: doc.sliceString(from, to), command: doc.sliceString(from - 1, from) === "\\" };
+  }
+  return null;
+}
+
+/** What the server would change to rename the name at `at`, for each file; a file outside the project has no path. */
+export async function renameEdits(view: EditorView, at: number, newName: string): Promise<{ path: string | null; edits: ServerEdit[] }[]> {
+  const plugin = LSPPlugin.get(view);
+  if (!plugin) return [];
+  plugin.client.sync();
+  const params = { textDocument: { uri: plugin.uri }, position: plugin.toPosition(at), newName };
+  const answer = await plugin.client.request<typeof params, { changes?: Record<string, ServerEdit[]> } | null>("textDocument/rename", params);
+  return Object.entries(answer?.changes ?? {}).flatMap(([uri, edits]) => (edits.length ? [{ path: pathFromUri(root, uri, knownPaths()), edits }] : []));
 }

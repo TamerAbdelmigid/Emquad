@@ -16,17 +16,20 @@ import { changesOnPage } from "../features/editor/trackChanges";
 import { bodyProblem, commandProblem, compiledLines, defineCommand, myCommands, packagesExplained, replaceable } from "../features/editor/bridge";
 import { openPdf } from "../shared/pdf";
 import { countWords } from "../features/editor/spellModel";
+import type { EditorView } from "@codemirror/view";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { BuildOutput, Diagnostic, PdfRect } from "../ipc/api";
 import type { TreeNode } from "../ipc/bindings/TreeNode";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { buffers } from "../features/editor/buffers";
-import { startLsp, stopLsp } from "../features/editor/lsp";
+import { lspActive, nameAt, renameEdits, tellServer } from "../features/editor/lsp";
+import { type Change, changesFor, nameProblem, withChanges } from "../features/editor/rename";
 import { loadSpelling } from "../features/editor/spell";
 import { type Comment, type OpenedProject, WORKING, api, errorOf } from "../ipc/api";
 import { choose, confirm, pick, prompt, store } from "../state/store";
 import type { Layout } from "../state/store";
 import { coalesced } from "./coalesced";
+import { serverFor } from "./languageServer";
 import { setMacros } from "../features/editor/inlineTex";
 import { ownMacros, settingsFiles } from "../features/editor/ownMacros";
 import { type BlockPicture } from "../features/editor/visual";
@@ -93,9 +96,7 @@ async function enter(opened: OpenedProject) {
   buffers.picturesChanged();
   setComments([]);
   // The language server is set up before any file opens, so each file's editor connects to it.
-  if (opened.languageServer) startLsp(opened.root, (message) => void api.lspSend(message).catch(() => {}));
-  else stopLsp();
-  store().set({ languageServer: opened.languageServer });
+  serverFor(opened.languageServer ? opened.root : null);
   store().set({
     root: opened.root,
     info: opened.info,
@@ -184,8 +185,26 @@ export async function createProject(name: string, template: string) {
  */
 export async function mayCloseWindow(): Promise<boolean> {
   await persistUi();
+  // A compile goes with its window, and may be holding the files.
+  if (store().compiling && store().tabs.some((t) => t.dirty)) await api.compileCancel().catch(() => {});
   if (await saveAll().catch(() => false)) return true;
   return confirm("Close without saving?", "Some changes could not be saved, and will be lost if this window closes.", "Close anyway", true);
+}
+
+/** Where the project to open again is kept while the page loads anew. */
+const REOPEN = "emquad-reopen";
+
+/** Open `project` once the page has been loaded again, or stay at the start screen. */
+export function reopenAfterReload(project: string | null) {
+  if (project) sessionStorage.setItem(REOPEN, project);
+  else sessionStorage.removeItem(REOPEN);
+}
+
+/** Open the project the page was loaded again for, if it was: once. */
+export async function reopenProject() {
+  const project = sessionStorage.getItem(REOPEN);
+  sessionStorage.removeItem(REOPEN);
+  if (project) await openProject(project);
 }
 
 export async function closeProject() {
@@ -194,7 +213,7 @@ export async function closeProject() {
   await api.projectClose();
   buffers.closeAll();
   setComments([]);
-  stopLsp();
+  serverFor(null);
   store().set({ root: null, info: null, tree: [], tabs: [], active: null, view: "start", settings: await api.settingsGet() });
   void applySpelling();
 }
@@ -643,6 +662,11 @@ const changedElsewhere = new Set<string>();
 const closing = new Set<string>();
 /** How long after the last change a file is saved by itself. */
 const AUTOSAVE_AFTER = 2000;
+/** How long saving by itself waits for a compile. One can go on for ever, and what is written meanwhile must not. */
+const WAIT_FOR_COMPILE = 30_000;
+let compileBegan = 0;
+/** Whether the user was told that this compile keeps a file from being saved. */
+let toldOfHold = false;
 /** The projects being exported, once for each export under way. */
 const exporting: string[] = [];
 let autosaveTimer = 0;
@@ -656,9 +680,10 @@ export function autosaveSoon() {
 async function autosave() {
   const s = store();
   if (!s.root || !s.settings?.autosave) return;
-  // The compiler has the files open, and a bundle is refused when a file changes while it is
-  // checked: they are saved once that is done.
-  if (s.compiling || exporting.includes(s.root)) return autosaveSoon();
+  // The compiler is reading the files, and a bundle is refused when a file changes while it is
+  // checked: they are saved once that is done, or once a compile has gone on for long.
+  const compiling = s.compiling && Date.now() - compileBegan < WAIT_FOR_COMPILE;
+  if (compiling || exporting.includes(s.root)) return autosaveSoon();
   for (const { path } of s.tabs.filter((t) => t.dirty)) {
     if (closing.has(path) || changedElsewhere.has(path)) continue;
     // An export may have begun while the file before this one was saved.
@@ -721,7 +746,12 @@ async function saveNow(path: string | null, quietly: boolean): Promise<boolean> 
   if (text === undefined) return true;
   const root = store().root;
   const done = await guard(async () => {
-    const wrote = await writeOut(path, text, quietly);
+    const wrote = await writeOut(path, text, quietly).catch((e: unknown) => {
+      // Refused, or in use: anything else, such as a full disk, is told as it is.
+      if (!store().compiling || !/os error (5|32)\b/.test(errorOf(e).message)) throw e;
+      return "held" as const;
+    });
+    if (wrote === "held") return heldByCompile(quietly);
     // One left alone by itself is no reason to leave the others.
     if (wrote === "not") return quietly;
     changedElsewhere.delete(path);
@@ -755,6 +785,22 @@ async function saveNow(path: string | null, quietly: boolean): Promise<boolean> 
     }
   }
   return done === true;
+}
+
+/**
+ * The compiler has a file open in a way that keeps it from being written, as latexmk's do: say so
+ * once, with the way out, and try again until the compile ends.
+ */
+function heldByCompile(quietly: boolean): false {
+  if (!quietly || !toldOfHold) {
+    toldOfHold = true;
+    store().notify("The compile is still running and is using your files, so your changes cannot be saved until it ends.", true, {
+      label: "Stop compiling",
+      run: () => void api.compileCancel(),
+    });
+  }
+  autosaveSoon();
+  return false;
 }
 
 export async function saveAll(): Promise<boolean> {
@@ -856,6 +902,73 @@ export async function setMainFile(path: string) {
   void refreshIndex();
 }
 
+/**
+ * Rename the label, citation key or command at the cursor in every file of the document. All of
+ * it is worked out and checked against the files before any is changed, so that it is done
+ * everywhere or nowhere.
+ */
+export async function renameEverywhere(view: EditorView) {
+  const { root, active } = store();
+  if (!root || !active) return;
+  if (!lspActive()) return store().notify("Renaming everywhere needs texlab, the LaTeX language server, which is not running.", true);
+  await guard(async () => {
+    const found = await nameAt(view);
+    if (!found) return store().notify("Put the cursor in the name of a label, a reference, a citation or a command to rename it.");
+    const was = found.name;
+    const name = (await prompt("Rename everywhere", was, "Rename", "It is changed in every file of the document that uses it."))?.trim();
+    if (!name || name === was) return;
+    const problem = nameProblem(name, found.command);
+    if (problem) return store().notify(problem, true);
+    const { labels, citeKeys } = store().index;
+    if (!found.command && [labels, citeKeys].some((all) => all.includes(was) && all.includes(name))) {
+      const sure = await confirm("Use a name that is taken?", `There is already a ${name}. LaTeX could no longer tell the two apart, and renaming it back would rename both.`, "Rename anyway", true);
+      if (!sure) return;
+    }
+    // The server answers for the files as they are on disk, but for the one on screen.
+    if (!(await saveAll())) return;
+    const moved = () => store().root !== root || store().active !== active || buffers.text(active)?.slice(found.from, found.to) !== was;
+    if (moved()) return store().notify("The text changed meanwhile, so nothing was renamed. Try again.", true);
+    for (const { path } of store().tabs) if (path !== active) tellServer(path, buffers.text(path) ?? "");
+
+    const files: { path: string; text: string; changes: Change[]; open: boolean }[] = [];
+    for (const { path, edits } of await renameEdits(view, found.from, name)) {
+      if (path === null) throw new Error(`${was} is also used in a file outside the project, which Emquad does not change. Nothing was renamed.`);
+      const open = buffers.has(path);
+      const text = open ? buffers.text(path)! : (await api.fileRead(path)).text;
+      const changes = text === null ? null : changesFor(text, edits, was);
+      if (text === null || !changes) throw new Error(`${path} has changed since the language server read it. Nothing was renamed; try again in a moment.`);
+      files.push({ path, text, changes, open });
+    }
+    if (!files.length) return store().notify(`${was} is not used anywhere the language server knows of, so nothing was renamed.`);
+
+    const closed = files.filter((f) => !f.open);
+    // Undo reaches the open files only.
+    if (closed.length) await api.historySnapshot(`Before renaming ${was} to ${name}`);
+    const written: typeof closed = [];
+    try {
+      for (const f of closed) {
+        if (!(await api.fileSave(root, f.path, withChanges(f.text, f.changes), f.text))) throw new Error(`${f.path} was changed by another program meanwhile.`);
+        written.push(f);
+      }
+      if (files.some((f) => f.open && buffers.text(f.path) !== f.text)) throw new Error("The text changed meanwhile.");
+    } catch (e) {
+      const stuck: string[] = [];
+      for (const f of written) if (!(await api.fileSave(root, f.path, f.text, withChanges(f.text, f.changes)).catch(() => false))) stuck.push(f.path);
+      const left = stuck.length ? `It could not be put back in ${stuck.join(", ")}; History has the project from before.` : "Nothing was renamed; try again.";
+      return store().notify(`${errorOf(e).message} ${left}`, true);
+    }
+    for (const f of files) {
+      if (f.open) buffers.change(f.path, f.changes);
+      else tellServer(f.path, withChanges(f.text, f.changes));
+    }
+    await saveAll();
+    void refreshIndex();
+    const places = files.reduce((n, f) => n + f.changes.length, 0);
+    const where = files.length === 1 ? files[0].path : `${files.length} files`;
+    store().notify(`Renamed ${was} to ${name} in ${places} ${places === 1 ? "place" : "places"}, in ${where}.${closed.length ? " History has the project from before." : ""}`);
+  });
+}
+
 /** Files changed outside the app: reload clean buffers, leave edited ones alone. */
 export async function filesChangedOnDisk(paths: string[]) {
   void refreshTree();
@@ -950,6 +1063,7 @@ async function compileNow(newest: () => boolean, follow: boolean, alone: string 
     return;
   }
   store().set({ compiling: true, log: [] });
+  [compileBegan, toldOfHold] = [Date.now(), false];
   // What each open file says as this compile reads it, to tell later whether its pages still fit it.
   const read = new Map(store().tabs.map((t) => [t.path, buffers.text(t.path) ?? ""]));
   const out = await guard(() => api.compileRun(alone));
@@ -1103,6 +1217,26 @@ export async function applyFix(fix: Fix) {
 /** Open a link in the PDF, in the browser or the mail program, once the user has seen where it goes. */
 export async function openLink(url: string) {
   if (await confirm("Open this link?", url, "Open")) await guard(() => api.linkOpen(url));
+}
+
+const HOME = "https://github.com/TamerAbdelmigid/Emquad";
+
+/** Open one of Emquad's own pages in the browser. The app itself never goes there. */
+export async function openWeb(page: "guide" | "releases" | "report") {
+  await guard(async () => {
+    const pages = {
+      guide: `${HOME}/blob/main/docs/user-guide.md`,
+      releases: `${HOME}/releases/latest`,
+      report: `${HOME}/issues/new?body=Emquad%20${await api.appVersion()}`,
+    };
+    await api.linkOpen(pages[page]);
+  });
+}
+
+/** Open the PDF panel's search box, or go back to it when it is open. */
+export function findInPdf() {
+  const { layout, pdfFind } = store();
+  store().set({ pdfFind: pdfFind + 1, layout: layout === "editor" ? "split" : layout });
 }
 
 export async function jumpToPdf() {

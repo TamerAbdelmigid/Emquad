@@ -11,7 +11,7 @@ import { INSERT } from "../features/editor/insertions";
 import { useOutline } from "./useOutline";
 import { onPastedNeeds, onPastedPicture } from "../features/editor/paste";
 import { onBlockPicture, onEditFormula, onListNeeds, onToggleMarks } from "../features/editor/visual";
-import { lspReceive, setDisplay, stopLsp } from "../features/editor/lsp";
+import { lspReceive, setDisplay, setRename } from "../features/editor/lsp";
 import { Files } from "../features/files/Files";
 import { Comments } from "../features/comments/Comments";
 import { setCommentPick } from "../features/editor/comments";
@@ -24,7 +24,10 @@ import type { TreeNode } from "../ipc/bindings/TreeNode";
 import { useShallow } from "zustand/react/shallow";
 import { type Layout, type State, store, useStore } from "../state/store";
 import { Dialogs, SettingsDialog } from "./Dialogs";
+import { Toast } from "./Toast";
 import * as act from "./actions";
+import { serverStopped } from "./languageServer";
+import { isReload } from "./reload";
 
 const historyBackend = {
   list: api.historyList,
@@ -57,6 +60,7 @@ export function App() {
       set({ settings: await api.settingsGet() });
       void act.applySpelling();
       setStartupBundle(await api.startupFile());
+      await act.reopenProject();
     });
     setHandlers({
       save: () => void act.saveAndMaybeCompile(),
@@ -86,6 +90,7 @@ export function App() {
         return [...store().tabs.map((t) => t.path), ...files(store().tree)];
       },
     );
+    setRename((view) => void act.renameEverywhere(view));
     // Clicking a commented passage shows its comment.
     setCommentPick((id) => {
       store().set({ comment: id, filesOpen: true, sidePanel: "comments" });
@@ -99,21 +104,13 @@ export function App() {
       listen<string[]>("project://changed", (e) => void act.filesChangedOnDisk(e.payload)),
       listen<string>("app://open-bundle", (e) => setStartupBundle(e.payload)),
       listen<string>("lsp://message", (e) => lspReceive(e.payload)),
-      // If the language server stops, say so in the footer and stop waiting on it.
-      listen("lsp://closed", () => {
-        stopLsp();
-        store().set({ languageServer: false });
-      }),
+      listen("lsp://closed", serverStopped),
       // Files dragged from elsewhere: the editor shows where they will go, and takes them.
       here.onDragDropEvent((e) => {
         const p = e.payload;
         if (p.type === "enter" || p.type === "over") document.body.dataset.dropping = "";
         else delete document.body.dataset.dropping;
         if (p.type === "drop") void act.dropFiles(p.paths, p.position.x / window.devicePixelRatio, p.position.y / window.devicePixelRatio);
-      }),
-      // Closing the window saves what is not saved yet.
-      here.onCloseRequested(async (e) => {
-        if (!(await act.mayCloseWindow().catch(() => true))) e.preventDefault();
       }),
     ];
     return () => off.forEach((p) => void p.then((stop) => stop()));
@@ -171,8 +168,7 @@ export function App() {
   // it is needed to copy and paste.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const reload = e.key === "F5" || e.key === "BrowserRefresh" || ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "r");
-      if (!reload) return;
+      if (!isReload(e)) return;
       e.preventDefault();
       // As in other LaTeX editors.
       if (e.key === "F5" && !e.repeat && store().root && store().view === "editor" && !store().ask && !store().dialog) void act.compile();
@@ -208,7 +204,9 @@ export function App() {
       else if (!e.shiftKey && key === "enter") run(() => void act.compile());
       else if (!e.shiftKey && key === "s") run(() => void act.saveAndMaybeCompile());
       else if (store().view === "editor" && !store().dialog && !store().ask) {
-        if (key === "tab") run(() => act.stepTab(e.shiftKey ? -1 : 1));
+        // With no source on screen, it is the PDF that is searched.
+        if (!e.shiftKey && !e.altKey && key === "f" && store().layout === "pdf") run(act.findInPdf);
+        else if (key === "tab") run(() => act.stepTab(e.shiftKey ? -1 : 1));
         else if (!e.shiftKey && !e.altKey && (key === "w" || key === "f4")) run(() => void (store().active && act.closeTab(store().active!)));
       } else if (key === "w") e.preventDefault();
     };
@@ -281,6 +279,7 @@ export function App() {
           onChoose={() => void act.chooseAndOpenProject()}
           onNew={() => set({ dialog: "newProject" })}
           onImport={() => void act.importBundle()}
+          onAbout={() => set({ dialog: "about" })}
         />
         <Dialogs />
         {needsName && <SettingsDialog firstRun onClose={() => {}} />}
@@ -332,6 +331,9 @@ export function App() {
                   { label: "Suggest completions", hint: "Ctrl+Space", run: () => buffers.run(startCompletion) },
                   { label: "Find and replace", hint: "Ctrl+F", run: () => buffers.run(openSearchPanel) },
                   { label: "Search the project", hint: "Ctrl+Shift+F", run: () => set({ filesOpen: true, sidePanel: "search" }) },
+                  { label: "Find in the PDF", run: act.findInPdf },
+                  "separator",
+                  { label: "Rename everywhere…", hint: "F2", disabled: !s.languageServer || !s.active, run: () => buffers.run((v) => (void act.renameEverywhere(v), true)) },
                 ]}
               />
               <Menu
@@ -386,7 +388,13 @@ export function App() {
               <Menu
                 label="Help"
                 items={[
+                  { label: "User guide (web page)", run: () => void act.openWeb("guide") },
                   { label: "Keyboard shortcuts", run: () => set({ dialog: "shortcuts" }) },
+                  "separator",
+                  { label: "Look for a newer version (web page)", run: () => void act.openWeb("releases") },
+                  { label: "Report a problem…", run: () => set({ dialog: "about" }) },
+                  { label: "About Emquad", run: () => set({ dialog: "about" }) },
+                  "separator",
                   { label: "Settings…", run: () => set({ dialog: "settings" }) },
                 ]}
               />
@@ -622,6 +630,8 @@ export function App() {
               errors={errors.length}
               warnings={warnings}
               highlight={s.highlight}
+              find={s.pdfFind}
+              onFind={(open) => (open ? act.findInPdf() : set({ pdfFind: 0 }))}
               onCompile={() => void act.compile()}
               onCancel={() => void api.compileCancel()}
               onLogs={() => set({ dialog: "logs" })}
@@ -711,31 +721,6 @@ function Splitter(p: {
         p.onDone();
       }}
     />
-  );
-}
-
-function Toast() {
-  const toast = useStore((s) => s.toast);
-  const set = useStore((s) => s.set);
-  if (!toast) return null;
-  return (
-    <div className={`toast${toast.error ? " error" : ""}`} role={toast.error ? "alert" : "status"}>
-      <span>{toast.text}</span>
-      {toast.action && (
-        <button
-          className="toast-act"
-          onClick={() => {
-            set({ toast: null });
-            toast.action!.run();
-          }}
-        >
-          {toast.action.label}
-        </button>
-      )}
-      <button className="ib" aria-label="Dismiss" onClick={() => set({ toast: null })}>
-        <Icon name="x" size={12} />
-      </button>
-    </div>
   );
 }
 

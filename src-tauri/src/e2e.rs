@@ -60,6 +60,22 @@ pub fn e2e_exit(app: tauri::AppHandle, code: i32) {
     app.exit(code);
 }
 
+/// End the window's language server from outside, as a crash would, so that the app has to notice.
+#[cfg(any(debug_assertions, feature = "e2e"))]
+#[tauri::command(async)]
+pub fn e2e_stop_server(window: tauri::Window, state: tauri::State<crate::commands::AppState>) {
+    let session = state.session(window.label());
+    let pid = session
+        .language_server
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|s| s.pid());
+    if let Some(pid) = pid {
+        crate::compile::kill_tree(pid);
+    }
+}
+
 /// During a harness run, settings live in the run's own folder, not the user's.
 pub fn config_dir() -> Option<std::path::PathBuf> {
     if !cfg!(any(debug_assertions, feature = "e2e")) || std::env::var_os("EMQUAD_E2E").is_none() {

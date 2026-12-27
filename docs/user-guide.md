@@ -183,6 +183,8 @@ Comments are kept beside your project, never inside your `.tex` files, and they 
 
 The magnifier in the left rail (Ctrl+Shift+F) searches every text file in the project as you type. Click a result to go to that line. Ctrl+F searches and replaces within the open file.
 
+To search the PDF, press the magnifier at the top of its panel, or click in the PDF and press Ctrl+F. Every place is marked, and the box says how many there are. Enter goes to the next one, Shift+Enter to the one before, and Esc closes the box. A word that is cut in two at the end of a line is found too.
+
 ### While typing
 
 - Type `\` to get suggestions for commands. Inside `\ref{` you get the labels in your project; inside `\cite{` you get the keys from your `.bib` files; inside `\begin{` you get environments.
@@ -193,6 +195,7 @@ The magnifier in the left rail (Ctrl+Shift+F) searches every text file in the pr
 - To add a picture, drag it from File Explorer onto the text where it should go, or paste one you copied, such as a screenshot. Emquad copies it into the project's `figures` folder (or the folder `\graphicspath` names), puts it in a figure there, and leaves the cursor in its caption. PNG, JPEG and PDF pictures work. A picture never replaces a file of yours: one whose name is taken gets a name of its own. Other files you drop on the window are added to the project.
 - The status line shows how many words the file on screen has, not counting commands, mathematics or the settings at the top.
 - Emquad saves by itself when you pause, without recompiling; **Save by itself** in Settings turns that off. If another program changed the file meanwhile, Emquad asks which version to keep before it writes anything. An orange dot on a tab means the file has unsaved changes. Ctrl+S saves at once, and recompiles if "Compile when saving" is on in Settings. Opening another project, or closing the window, saves them first.
+- While a document compiles, Emquad waits up to half a minute before it saves by itself. **Stop compiling**, at the top of the PDF panel, ends a compile that goes on much longer than usual. Emquad says so when the compiler holds a file in a way that keeps it from being saved.
 
 ### Equations
 
@@ -316,6 +319,7 @@ The compiler is **Automatic** unless you change it: Emquad's built-in Tectonic, 
 | Find and replace | Ctrl+F |
 | Bold, italic, underline | Ctrl+B, Ctrl+I, Ctrl+U |
 | Search the project | Ctrl+Shift+F |
+| Find in the PDF | Ctrl+F, once you have clicked in it |
 | Comment on the selected text | Ctrl+Alt+M |
 | A link | Ctrl+K |
 | KeyTips on the ribbon | Alt, then a letter |
@@ -349,7 +353,17 @@ The compiler is **Automatic** unless you change it: Emquad's built-in Tectonic, 
 
 ## Language help
 
-When the footer of the source pane shows **texlab**, the LaTeX language server is running. Completion then knows the packages your document loads, hovering over a command or label shows information about it, F12 goes to where a label or command is defined, opening the file it is in if need be, Shift+F12 lists where it is used, and F2 renames a label everywhere in the open file.
+When the footer of the source pane shows **texlab**, the LaTeX language server is running. Completion then knows the packages your document loads, hovering over a command or label shows information about it, F12 goes to where a label or command is defined, opening the file it is in if need be, Shift+F12 lists where it is used, and F2 (or **Edit ▸ Rename everywhere…**) renames the label, citation key or command at the cursor in every file of the document. All of it is renamed, or nothing: when a file is not as texlab last read it, Emquad says so and changes none. If files that are not open change, a snapshot of the project from before is in History.
+
+If texlab stops, Emquad starts it again by itself. You can go on writing meanwhile.
+
+## Help, and when something goes wrong
+
+**Help ▸ About Emquad** (also on the start screen) shows which version you have. Its buttons open this guide, the page of the newest version, and the page for reporting a problem, in your browser. Emquad does not look for a newer version by itself.
+
+If the window cannot be drawn because of a fault in Emquad, you see a message in its place. Your text is still there: the buttons save it and open the project again, or go to the start screen.
+
+Emquad writes down what went wrong in a record that stays on your computer. **Help ▸ About Emquad** shows it, to copy into a report. Read it before you send it, since it can name your files or quote a few words of them.
 
 ## Good to know
 
