@@ -1171,7 +1171,8 @@ export async function exportBundle(note: string, include: { pdf: boolean; packag
     if (!(await saveAll())) return;
     await guard(async () => {
       await api.bundleExport(dest, note, include);
-      store().set({ dialog: null });
+      // Only its own dialog: another may have been opened meanwhile, with work in it.
+      if (store().dialog === "export") store().set({ dialog: null });
       store().notify("Bundle exported");
     });
   } finally {

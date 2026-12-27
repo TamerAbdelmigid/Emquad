@@ -6,9 +6,10 @@ Versions 0.1.0 to 0.8.0 were numbered when this file was started, one for each c
 
 ## 0.21.1 - 2026-12-27
 
-Exporting a bundle no longer fails because you kept typing.
+You can keep writing while a bundle is exported.
 
 - If you close the export window while the bundle is still being made and go on writing, Emquad waits for the export to end before it saves by itself. Before, that save could make the export fail with "A file in the project changed".
+- When the export ends, it closes only its own window. Before, it also closed another one you had opened meanwhile, such as the equation editor, and what you had typed there was lost.
 
 ## 0.21.0 - 2026-12-27
 

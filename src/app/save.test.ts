@@ -127,6 +127,7 @@ describe("saving", () => {
     try {
       store().set({ settings: { autosave: true } as never, info: { name: "p" } as never });
       type("x");
+      store().set({ dialog: "export" });
       const exported = exportBundle("", { pdf: false, packages: true, comments: false });
       await vi.advanceTimersByTimeAsync(100);
       expect(disk.get(PATH)).toBe("xone\n");
@@ -135,8 +136,12 @@ describe("saving", () => {
       autosaveSoon();
       await vi.advanceTimersByTimeAsync(30_000);
       expect([disk.get(PATH), dirty()]).toEqual(["xone\n", true]);
+      // Another window opened meanwhile stays open when the export ends.
+      store().set({ dialog: "settings" });
       finishExport();
       await exported;
+      expect(store().dialog).toBe("settings");
+      store().set({ dialog: null });
       await vi.advanceTimersByTimeAsync(3000);
       expect([disk.get(PATH), dirty()]).toEqual(["yxone\n", false]);
     } finally {
