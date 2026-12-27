@@ -4,6 +4,12 @@ Each completed change set gets one numbered, dated section here before it lands 
 
 Versions 0.1.0 to 0.8.0 were numbered when this file was started, one for each change set that had landed; until then every file said 0.1.0.
 
+## 0.21.1 - 2026-12-27
+
+Exporting a bundle no longer fails because you kept typing.
+
+- If you close the export window while the bundle is still being made and go on writing, Emquad waits for the export to end before it saves by itself. Before, that save could make the export fail with "A file in the project changed".
+
 ## 0.21.0 - 2026-12-27
 
 Your text is safer, figures and formulas show in Visual, and the PDF panel and file list do more.

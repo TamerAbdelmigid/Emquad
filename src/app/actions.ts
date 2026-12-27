@@ -643,6 +643,8 @@ const changedElsewhere = new Set<string>();
 const closing = new Set<string>();
 /** How long after the last change a file is saved by itself. */
 const AUTOSAVE_AFTER = 2000;
+/** The projects being exported, once for each export under way. */
+const exporting: string[] = [];
 let autosaveTimer = 0;
 
 /** Save what has changed once typing has paused, when the user has that on. */
@@ -654,10 +656,13 @@ export function autosaveSoon() {
 async function autosave() {
   const s = store();
   if (!s.root || !s.settings?.autosave) return;
-  // The compiler has the files open; they are saved once it is done.
-  if (s.compiling) return autosaveSoon();
+  // The compiler has the files open, and a bundle is refused when a file changes while it is
+  // checked: they are saved once that is done.
+  if (s.compiling || exporting.includes(s.root)) return autosaveSoon();
   for (const { path } of s.tabs.filter((t) => t.dirty)) {
     if (closing.has(path) || changedElsewhere.has(path)) continue;
+    // An export may have begun while the file before this one was saved.
+    if (exporting.includes(s.root)) return autosaveSoon();
     if (!(await save(path, true))) return;
   }
 }
@@ -1158,13 +1163,20 @@ export async function exportBundle(note: string, include: { pdf: boolean; packag
     defaultPath: `${s.info.name}.emquad`,
     filters: [{ name: "Emquad bundle", extensions: ["emquad"] }],
   });
-  if (!dest) return;
-  if (!(await saveAll())) return;
-  await guard(async () => {
-    await api.bundleExport(dest, note, include);
-    store().set({ dialog: null });
-    store().notify("Bundle exported");
-  });
+  const root = store().root;
+  if (!dest || !root) return;
+  // The dialog can be closed and the writing go on while the bundle is made.
+  exporting.push(root);
+  try {
+    if (!(await saveAll())) return;
+    await guard(async () => {
+      await api.bundleExport(dest, note, include);
+      store().set({ dialog: null });
+      store().notify("Bundle exported");
+    });
+  } finally {
+    exporting.splice(exporting.indexOf(root), 1);
+  }
 }
 
 /** Open a `.emquad` file: review it in its project, or make a new project from it. */

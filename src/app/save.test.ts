@@ -3,6 +3,10 @@
 // without asking, and nothing typed here is lost.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => null, save: async () => "C:/out.emquad" }));
+
+/** Ends the export under way, as the backend does when the bundle is made. */
+let finishExport: () => void = () => {};
 const disk = new Map<string, string>();
 vi.mock("../ipc/api", async (original) => {
   const real = await original<typeof import("../ipc/api")>();
@@ -12,6 +16,7 @@ vi.mock("../ipc/api", async (original) => {
       return { text: disk.get(path)! };
     },
     fileWrite: async (path: string, text: string) => void disk.set(path, text),
+    bundleExport: () => new Promise<void>((done) => (finishExport = done)),
     fileSave: async (_root: string, path: string, text: string, was: string) => {
       const [now] = [disk.get(path)];
       await new Promise((r) => setTimeout(r, 5));
@@ -24,7 +29,7 @@ vi.mock("../ipc/api", async (original) => {
   return { ...real, api: new Proxy(fake, { get: (all, name: string) => all[name] ?? (async () => null) }) };
 });
 
-const { closeTab, filesChangedOnDisk, save, saveAll } = await import("./actions");
+const { autosaveSoon, closeTab, exportBundle, filesChangedOnDisk, save, saveAll } = await import("./actions");
 const { buffers } = await import("../features/editor/buffers");
 const { store } = await import("../state/store");
 
@@ -115,6 +120,28 @@ describe("saving", () => {
     type("x");
     expect(await save(PATH, true)).toBe(true);
     expect(disk.get(PATH)).toBe("xone\nthree\n");
+  });
+
+  it("leaves the files alone while a bundle is made, and saves what was typed meanwhile after it", async () => {
+    vi.useFakeTimers();
+    try {
+      store().set({ settings: { autosave: true } as never, info: { name: "p" } as never });
+      type("x");
+      const exported = exportBundle("", { pdf: false, packages: true, comments: false });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(disk.get(PATH)).toBe("xone\n");
+      type("y");
+      // As the window asks for with every edit.
+      autosaveSoon();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect([disk.get(PATH), dirty()]).toEqual(["xone\n", true]);
+      finishExport();
+      await exported;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect([disk.get(PATH), dirty()]).toEqual(["yxone\n", false]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("closes a file with changes as the user says", async () => {
