@@ -341,7 +341,7 @@
       {
         // Selected words are seen as selected: nothing between the highlight, which is drawn behind
         // the text, and the text has a colour of its own.
-        select("Paragraph 3", 11);
+        select("writing", 7);
         const lit = await until("the highlight", () => $(".cm-selectionBackground"));
         const box = lit.getBoundingClientRect();
         const over = document.elementsFromPoint(box.x + box.width / 2, box.y + box.height / 2);
