@@ -11,7 +11,7 @@ Your text is safer, figures and formulas show in Visual, and the PDF panel and f
 - Emquad saves what you type by itself when you pause, without recompiling. **Save by itself** in Settings turns it off. If another program changed the file meanwhile, Emquad asks which version to keep, whichever way it is saved; before, saving wrote over the other one.
 - F5 and Ctrl+R no longer reload the window and lose unsaved text. F5 recompiles.
 - Closing a file with unsaved changes offers **Save**, not only to discard them. Ctrl+W closes the open file; Ctrl+Tab and Ctrl+Shift+Tab go through the open ones.
-- Selected text is clearly visible on the line the cursor is on, in every theme.
+- Selected text shows as selected on the page in Visual, where the paper used to cover the highlight, and on the line the cursor is on in Code, in every theme.
 - Going to another file and back keeps your place. Emquad also remembers, for each project, where you were in each file, the layout, and the folders you shut.
 - A figure kept in its own `.tex` file can be compiled on its own: the button says **Compile this file** when the document does not read it. In Visual its drawing is shown, with a note saying which PDF it comes from and whether the file has changed since.
 - Visual draws formulas that use your own commands, such as `\newcommand{\A}{\mathbf{A}}`.

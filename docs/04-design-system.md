@@ -163,7 +163,7 @@ Deliberate differences, so nobody "fixes" them back:
 - **Three themes.** Fieldwork is the default. Glass and Onyx (`src/design/themes.css`) redefine the tokens only; no component rule is repeated. The source editor stays dark and the PDF stays white in every theme.
 - **The side panel** also holds project search and comments, each opened from the rail. A comment is a card: the quoted passage on an accent rule, then the remark and its replies, then Reply, Resolve and delete.
 - **In the source**, a commented passage is tinted with the accent and underlined; the picked one is tinted more strongly. A misspelled word has a wavy accent underline, and its corrections open as a small menu under the word.
-- **A selection** in the source is `--scr-sel`, a full blue, and the current line a tint light enough (`--scr-cur-over`) to show it. Words selected in the PDF are `--pdf-sel`.
+- **A selection** in the source is `--scr-sel`, a full blue, and the current line a tint light enough (`--scr-cur-over`) to show it. On the page it is `--paper-sel`; the paper is painted beneath it (`.cm-content::before`), never on the text, which would hide it. Words selected in the PDF are `--pdf-sel`.
 - **The PDF panel** has a strip under its header when it shows a file compiled on its own, or after a link in it was followed, each with its way back; its zoom figure opens a menu of sizes, and its warnings tag opens the logs.
 - **A message at the foot of the window** can carry one key, such as "Go to it", and then stays longer.
 - **The source toolbar** has a speech-bubble button for commenting on the selection.

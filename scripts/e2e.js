@@ -338,6 +338,16 @@
       bar.querySelector("[aria-label=Italic]").click();
       await until("italic from the toolbar", () => doc().includes(`${B}textit{with}`));
       await ok(true, "a selection made with the mouse brings a small toolbar over it, whose Italic writes \\textit");
+      {
+        // Selected words are seen as selected: nothing between the highlight, which is drawn behind
+        // the text, and the text has a colour of its own.
+        select("Paragraph 3", 11);
+        const lit = await until("the highlight", () => $(".cm-selectionBackground"));
+        const box = lit.getBoundingClientRect();
+        const over = document.elementsFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        const cover = over.filter((e) => e.closest(".cm-content") && !/, 0\)$|^transparent$/.test(getComputedStyle(e).backgroundColor));
+        await ok(over.some((e) => e.matches(".cm-content")) && !cover.length && getComputedStyle(lit).backgroundColor !== getComputedStyle($(".cm-content"), "::before").backgroundColor, "selected words show as selected on the page");
+      }
       // The right-click menu.
       const line = $(".cm-content .cm-line").getBoundingClientRect();
       $(".cm-content").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: line.left + 10, clientY: line.top + 5 }));

@@ -511,7 +511,9 @@ body[data-dropping] .cm-editor{outline:2px dashed var(--acc);outline-offset:-6px
 .paged .cm-page.cm-editor{font-size:var(--page-size)}
 .paged .cm-page .cm-scroller{font-family:var(--page-font);line-height:var(--page-lh);padding:22px 18px 60px}
 .paged .cm-page .cm-gutters{display:none}
-.paged .cm-page .cm-content{flex:0 0 var(--page-w);width:var(--page-w);margin:0 auto;min-height:var(--page-h, calc(var(--page-w) * 1.414));padding:calc(var(--page-m) * .6) 0 var(--page-m);background:var(--paper);box-shadow:var(--paper-sh);font-family:var(--page-font);font-size:1em}
+.paged .cm-page .cm-content{flex:0 0 var(--page-w);width:var(--page-w);margin:0 auto;min-height:var(--page-h, calc(var(--page-w) * 1.414));padding:calc(var(--page-m) * .6) 0 var(--page-m);position:relative;font-family:var(--page-font);font-size:1em}
+/* The paper lies under the selection, which the editor draws behind the text at -2: painted on the text itself, it would hide it */
+.paged .cm-page .cm-content::before{content:"";position:absolute;inset:0;z-index:-3;pointer-events:none;background:var(--paper);box-shadow:var(--paper-sh)}
 .paged .cm-page .cm-line{padding:0 var(--page-m);line-height:var(--page-lh)}
 .paged .cm-page .cm-activeLine{background:transparent}
 .paged .cm-page .cm-selectionBackground,.paged .cm-page.cm-focused>.cm-scroller>.cm-selectionLayer .cm-selectionBackground{background:var(--paper-sel)!important}
