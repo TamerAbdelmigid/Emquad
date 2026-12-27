@@ -126,7 +126,7 @@ await check((await focusName()) === "Settings", "Escape closes it and gives the 
 // A dialog opened from a menu gives the keyboard back to the menu's button.
 await evaluate("[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Help').focus(); true");
 await key("Enter");
-await key("ArrowDown");
+for (let i = 0; i < 8 && (await focusName()) !== "Settings…"; i++) await key("ArrowDown");
 await check((await focusName()) === "Settings…", "the arrow keys reach Settings… in the Help menu");
 await key("Enter");
 await sleep(300);
@@ -360,6 +360,8 @@ await sleep(600);
 await check((await shownFile()) === "main.tex" && !(await evaluate("window.emquad.store().tabs.some((t) => t.path === 'other.tex')")), "and Enter saves it and closes it");
 
 // Searching the PDF: Ctrl+F there, not in the source.
+await evaluate("window.emquad.store().set({ layout: 'split' }); true");
+for (let i = 0; i < 40 && !(await evaluate("!!document.querySelector('.pdf-words span')")); i++) await sleep(250);
 await evaluate("document.querySelector('.stage').focus(); true");
 await key("f", { ctrl: true });
 await check((await focusIs(".pdf-find input")) && !(await evaluate("!!document.querySelector('.cm-search')")), "Ctrl+F with the keyboard in the PDF opens the PDF's own search box");

@@ -15,6 +15,9 @@ let startedAt = 0;
 let timer = 0;
 /** How often it has stopped, to tell whether it did while it was being started. */
 let stops = 0;
+export const serverStops = () => stops;
+/** The open project's folder. The store has it only once the project is on screen. */
+let project: string | null = null;
 
 function connect(root: string) {
   startedAt = Date.now();
@@ -30,11 +33,17 @@ function disconnect() {
   buffers.languageServerChanged();
 }
 
-/** Another project is open, or none: connect to the server started with it, if there is one. */
-export function serverFor(root: string | null) {
+/**
+ * Another project is open, or none: connect to the server started with it, if there is one.
+ * `stopsBefore` is how often one had stopped when the project began to be opened: if one has
+ * since, it may be the new one, so it is started again.
+ */
+export function serverFor(root: string | null, stopsBefore = stops) {
   disconnect();
   tries = 0;
-  if (root) connect(root);
+  project = root;
+  if (root && stops === stopsBefore) connect(root);
+  else again();
 }
 
 /** The server has stopped by itself: start it again in a moment, unless it keeps stopping. */
@@ -46,7 +55,7 @@ export function serverStopped() {
 }
 
 function again() {
-  const { root } = store();
+  const root = project;
   if (!root) return;
   if (tries >= AGAIN_AFTER.length) {
     return store().notify("The LaTeX language server (texlab) keeps stopping, so it is left off. Writing and compiling go on as usual, with simpler completion. Opening the project again tries once more.", true);
@@ -55,7 +64,7 @@ function again() {
     const before = stops;
     const running = await api.lspRestart(root).catch(() => false);
     // Another project was opened meanwhile, or this server has stopped already.
-    if (store().root !== root || stops !== before) return;
+    if (project !== root || stops !== before) return;
     if (running) connect(root);
     else again();
   }, AGAIN_AFTER[tries]);

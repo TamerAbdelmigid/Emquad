@@ -353,7 +353,7 @@ The compiler is **Automatic** unless you change it: Emquad's built-in Tectonic, 
 
 ## Language help
 
-When the footer of the source pane shows **texlab**, the LaTeX language server is running. Completion then knows the packages your document loads, hovering over a command or label shows information about it, F12 goes to where a label or command is defined, opening the file it is in if need be, Shift+F12 lists where it is used, and F2 (or **Edit ▸ Rename everywhere…**) renames the label, citation key or command at the cursor in every file of the document. All of it is renamed, or nothing: when a file is not as texlab last read it, Emquad says so and changes none. If files that are not open change, a snapshot of the project from before is in History.
+When the footer of the source pane shows **texlab**, the LaTeX language server is running. Completion then knows the packages your document loads, hovering over a command or label shows information about it, F12 goes to where a label or command is defined, opening the file it is in if need be, Shift+F12 lists where it is used, and F2 (or **Edit ▸ Rename everywhere…**) renames the label, citation key or command at the cursor in every file of the document. All of it is renamed, or nothing: when a file is not as texlab last read it, or cannot be written, Emquad says so and changes none. texlab does not look everywhere a name can be, such as in `\nameref` or in files your document does not use; if the old name is left somewhere, Emquad says where, and **Go to it** takes you to the first. If files that are not open change, a snapshot of the project from before is in History.
 
 If texlab stops, Emquad starts it again by itself. You can go on writing meanwhile.
 

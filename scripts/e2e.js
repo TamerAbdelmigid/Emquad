@@ -215,8 +215,8 @@
       view().dispatch({ selection: { anchor: b.text("main.tex").indexOf("sec:start") + 3 } });
       await until("an answer from the new server", async () => (await nameAt(view()))?.name === "sec:start", 30000);
       await ok(true, "the language server starts again by itself when it stops, and knows the open file");
-      b.replace("main.tex", original);
-      await act.save({ compile: false });
+      await writeOutside({ path: "main.tex", text: original });
+      await until("the first text again", () => b.text("main.tex") === original);
       await invoke("file_delete", { path: "part.tex" });
       await act.refreshTree();
     }

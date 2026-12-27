@@ -74,6 +74,7 @@ Not built in 0.15.0–0.19.0, from `mockup/proposal-visual-word.html`: a ruler w
 ### Language server and compiler
 
 - **The references panel** closes after the first jump into another file.
+- **Renaming** does not itself change what texlab does not follow: `\nameref`, `\hyperref[…]`, `\autopageref`, `\subref`, a listing's `label=`, a `.bib` entry's `crossref`, and files the document does not read. The user is told where the old name is left.
 - **Undoing a rename** undoes it in the open files only, one at a time; History has the project from before.
 - **A document that names a file on another computer.** The app never looks up a `.bib` name that points at a network share, but texlab, and the compiler when the user compiles, read the files a document names wherever they are. A project from someone else that names `//host/share/…` could make them contact that computer.
 

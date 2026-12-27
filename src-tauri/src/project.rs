@@ -648,7 +648,16 @@ impl Project {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(Error::Io(e)),
         }
-        atomic_write(&path, text.as_bytes())?;
+        atomic_write(&path, text.as_bytes()).map_err(|e| {
+            if fs::metadata(&path).is_ok_and(|m| m.permissions().readonly()) {
+                Error::app(
+                    "read_only",
+                    format!("{rel} is marked read-only, so it cannot be saved. Take the mark off in its Properties in File Explorer."),
+                )
+            } else {
+                e
+            }
+        })?;
         Ok(true)
     }
 
@@ -896,6 +905,24 @@ mod tests {
                 0
             );
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_read_only_file_is_left_and_said_to_be_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = Project::create(&tmp.path().join("p"), "p", "article").unwrap();
+        p.write_file("a.tex", "one").unwrap();
+        let path = p.root.join("a.tex");
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions.clone()).unwrap();
+        let refused = p.write_if_unchanged("a.tex", "two", "one").unwrap_err();
+        assert_eq!(refused.code(), "read_only");
+        assert_eq!(fs::read(&path).unwrap(), b"one");
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&path, permissions).unwrap();
     }
 
     #[test]

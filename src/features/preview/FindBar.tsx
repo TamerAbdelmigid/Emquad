@@ -19,10 +19,17 @@ async function readPages(doc: PDFDocumentProxy, stale: () => boolean): Promise<S
   const pages: SearchedPage[] = [];
   // One after another, so that the pages on screen are still drawn meanwhile.
   for (let n = 1; n <= doc.numPages; n++) {
-    const page = await doc.getPage(n);
-    const content = await page.getTextContent();
+    const read = await doc
+      .getPage(n)
+      .then(async (page) => ({ content: await page.getTextContent(), viewport: page.getViewport({ scale: 1 }) }))
+      .catch(() => null);
     if (stale()) return null;
-    const viewport = page.getViewport({ scale: 1 });
+    // A page whose text cannot be read is no reason not to search the others.
+    if (!read) {
+      pages.push({ ...pageText([]), boxes: [] });
+      continue;
+    }
+    const { content, viewport } = read;
     const pieces = content.items.flatMap((item) => ("str" in item ? [item] : []));
     const boxes = pieces.map((p) => {
       const [x, foot] = viewport.convertToViewportPoint(p.transform[4], p.transform[5]);
@@ -36,6 +43,8 @@ async function readPages(doc: PDFDocumentProxy, stale: () => boolean): Promise<S
 
 /** What was typed last, so that it is there again when the panel is put away and brought back. */
 let lastQuery = "";
+/** The last asking that put the keyboard in the box: shown again with the panel, it does not take it. */
+let answered = 0;
 
 export interface Found {
   pages: SearchedPage[];
@@ -70,6 +79,8 @@ export function FindBar(p: {
   }, [query]);
 
   useEffect(() => {
+    if (p.asked === answered) return;
+    answered = p.asked;
     field.current?.focus();
     field.current?.select();
   }, [p.asked]);
@@ -77,11 +88,7 @@ export function FindBar(p: {
   useEffect(() => {
     if (!doc || !wanted || read?.doc === doc) return;
     let stale = false;
-    readPages(doc, () => stale)
-      .then((pages) => pages && setRead({ doc, pages }))
-      .catch(() => {
-        // The PDF was replaced by a newer one while it was read; that one is read next.
-      });
+    void readPages(doc, () => stale).then((pages) => pages && setRead({ doc, pages }));
     return () => {
       stale = true;
     };

@@ -801,9 +801,10 @@ pub fn project_open(
 #[tauri::command(async)]
 pub fn project_close(window: tauri::Window, state: State<AppState>) {
     let session = state.session(window.label());
+    // The project first: a language server being started again looks for it once it is in place.
+    *session.project.lock().unwrap() = None;
     *session.watcher.lock().unwrap() = None;
     *session.language_server.lock().unwrap() = None;
-    *session.project.lock().unwrap() = None;
     state.release_all(window.label());
 }
 
@@ -1883,6 +1884,11 @@ pub fn lsp_restart(
     let server = start_language_server(&app, &state, window.label(), &project.root);
     let running = server.is_some();
     *session.language_server.lock().unwrap() = server;
+    // Closed meanwhile: nothing would stop this one.
+    if let Err(gone) = current_at(&session, &root) {
+        *session.language_server.lock().unwrap() = None;
+        return Err(gone);
+    }
     Ok(running)
 }
 

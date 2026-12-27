@@ -23,13 +23,13 @@ import type { TreeNode } from "../ipc/bindings/TreeNode";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { buffers } from "../features/editor/buffers";
 import { lspActive, nameAt, renameEdits, tellServer } from "../features/editor/lsp";
-import { type Change, changesFor, nameProblem, withChanges } from "../features/editor/rename";
+import { type ServerEdit, changesFor, definesCommand, nameProblem, usesLeft, withChanges } from "../features/editor/rename";
 import { loadSpelling } from "../features/editor/spell";
 import { type Comment, type OpenedProject, WORKING, api, errorOf } from "../ipc/api";
 import { choose, confirm, pick, prompt, store } from "../state/store";
 import type { Layout } from "../state/store";
 import { coalesced } from "./coalesced";
-import { serverFor } from "./languageServer";
+import { serverFor, serverStops } from "./languageServer";
 import { setMacros } from "../features/editor/inlineTex";
 import { ownMacros, settingsFiles } from "../features/editor/ownMacros";
 import { type BlockPicture } from "../features/editor/visual";
@@ -85,7 +85,10 @@ export function persistSoon() {
   persistTimer = window.setTimeout(() => void persistUi(), 1500);
 }
 
-async function enter(opened: OpenedProject) {
+async function enter(opening: Promise<OpenedProject>) {
+  // A server that stops while its project is still being opened has to be started again too.
+  const stopsBefore = serverStops();
+  const opened = await opening;
   // Each project keeps versions while writing on its own clock.
   lastKeptAsked = 0;
   window.clearTimeout(persistTimer);
@@ -96,7 +99,7 @@ async function enter(opened: OpenedProject) {
   buffers.picturesChanged();
   setComments([]);
   // The language server is set up before any file opens, so each file's editor connects to it.
-  serverFor(opened.languageServer ? opened.root : null);
+  serverFor(opened.languageServer ? opened.root : null, stopsBefore);
   store().set({
     root: opened.root,
     info: opened.info,
@@ -108,6 +111,7 @@ async function enter(opened: OpenedProject) {
     log: [],
     view: "editor",
     highlight: null,
+    pdfFind: 0,
     pendingReviews: 0,
     focusBundle: null,
     settings: await api.settingsGet(),
@@ -161,7 +165,7 @@ async function enter(opened: OpenedProject) {
 export const openProject = async (dir: string) => {
   if (!(await saveAll())) return;
   await persistUi();
-  await guard(async () => enter(await api.projectOpen(dir)));
+  await guard(async () => enter(api.projectOpen(dir)));
 };
 
 export async function chooseAndOpenProject() {
@@ -174,7 +178,7 @@ export async function createProject(name: string, template: string) {
   if (typeof parent !== "string") return;
   if (!(await saveAll())) return;
   await guard(async () => {
-    await enter(await api.projectCreate(parent, name, template));
+    await enter(api.projectCreate(parent, name, template));
     store().set({ dialog: null });
   });
 }
@@ -920,8 +924,12 @@ export async function renameEverywhere(view: EditorView) {
     const problem = nameProblem(name, found.command);
     if (problem) return store().notify(problem, true);
     const { labels, citeKeys } = store().index;
-    if (!found.command && [labels, citeKeys].some((all) => all.includes(was) && all.includes(name))) {
-      const sure = await confirm("Use a name that is taken?", `There is already a ${name}. LaTeX could no longer tell the two apart, and renaming it back would rename both.`, "Rename anyway", true);
+    const kind = found.command ? "command" : labels.includes(was) === citeKeys.includes(was) ? "name" : labels.includes(was) ? "label" : "key";
+    const taken = found.command
+      ? commandProblem(name.replace(/@/g, ""), await mainText()) !== null
+      : [labels, citeKeys].some((all) => all.includes(was) && all.includes(name));
+    if (taken) {
+      const sure = await confirm("Use a name that is taken?", `There is already a ${found.command ? "\\" : ""}${name}. LaTeX could no longer tell the two apart, and renaming it back would rename both.`, "Rename anyway", true);
       if (!sure) return;
     }
     // The server answers for the files as they are on disk, but for the one on screen.
@@ -930,43 +938,90 @@ export async function renameEverywhere(view: EditorView) {
     if (moved()) return store().notify("The text changed meanwhile, so nothing was renamed. Try again.", true);
     for (const { path } of store().tabs) if (path !== active) tellServer(path, buffers.text(path) ?? "");
 
-    const files: { path: string; text: string; changes: Change[]; open: boolean }[] = [];
+    const files: Renamed[] = [];
     for (const { path, edits } of await renameEdits(view, found.from, name)) {
       if (path === null) throw new Error(`${was} is also used in a file outside the project, which Emquad does not change. Nothing was renamed.`);
       const open = buffers.has(path);
       const text = open ? buffers.text(path)! : (await api.fileRead(path)).text;
-      const changes = text === null ? null : changesFor(text, edits, was);
-      if (text === null || !changes) throw new Error(`${path} has changed since the language server read it. Nothing was renamed; try again in a moment.`);
-      files.push({ path, text, changes, open });
+      if (text === null) throw new Error(`${path} uses ${was}, but is not saved as UTF-8 text, so Emquad cannot change it. Nothing was renamed.`);
+      const changes = changesFor(text, edits, was);
+      if (!changes) throw new Error(`${path} has changed since the language server read it. Nothing was renamed; try again in a moment.`);
+      files.push({ path, open, text, edits, places: changes.length, was: open ? (buffers.savedText(path) ?? text) : text, now: withChanges(text, changes) });
     }
     if (!files.length) return store().notify(`${was} is not used anywhere the language server knows of, so nothing was renamed.`);
+    if (found.command && !files.some((f) => definesCommand(f.text, was))) {
+      return store().notify(`\\${was} is not defined in this project, so giving it another name would leave LaTeX without it. Nothing was renamed.`, true);
+    }
 
     const closed = files.filter((f) => !f.open);
     // Undo reaches the open files only.
     if (closed.length) await api.historySnapshot(`Before renaming ${was} to ${name}`);
-    const written: typeof closed = [];
-    try {
-      for (const f of closed) {
-        if (!(await api.fileSave(root, f.path, withChanges(f.text, f.changes), f.text))) throw new Error(`${f.path} was changed by another program meanwhile.`);
-        written.push(f);
-      }
-      if (files.some((f) => f.open && buffers.text(f.path) !== f.text)) throw new Error("The text changed meanwhile.");
-    } catch (e) {
-      const stuck: string[] = [];
-      for (const f of written) if (!(await api.fileSave(root, f.path, f.text, withChanges(f.text, f.changes)).catch(() => false))) stuck.push(f.path);
-      const left = stuck.length ? `It could not be put back in ${stuck.join(", ")}; History has the project from before.` : "Nothing was renamed; try again.";
-      return store().notify(`${errorOf(e).message} ${left}`, true);
-    }
-    for (const f of files) {
-      if (f.open) buffers.change(f.path, f.changes);
-      else tellServer(f.path, withChanges(f.text, f.changes));
-    }
-    await saveAll();
+    // In turn with the saves, so that none finds a file half way through.
+    const writing = saving.then(() => writeRenamed(root, files, was));
+    saving = writing.catch(() => {});
+    const failed = await writing;
+    if (failed) return store().notify(failed, true);
+    for (const f of closed) tellServer(f.path, f.now);
+    // On disk already: this records what goes with a save, such as where comments are now.
+    for (const f of files) if (f.open) await save(f.path);
+    // One opened just now may have been read before it was written.
+    await filesChangedOnDisk(closed.map((f) => f.path));
     void refreshIndex();
-    const places = files.reduce((n, f) => n + f.changes.length, 0);
-    const where = files.length === 1 ? files[0].path : `${files.length} files`;
-    store().notify(`Renamed ${was} to ${name} in ${places} ${places === 1 ? "place" : "places"}, in ${where}.${closed.length ? " History has the project from before." : ""}`);
+
+    const left: { path: string; line: number }[] = [];
+    for (const path of projectFiles().filter((p) => /\.(tex|ltx|tikz|sty|cls|bib)$/i.test(p))) {
+      const text = buffers.text(path) ?? (await api.fileRead(path).catch(() => null))?.text ?? "";
+      left.push(...usesLeft(text, was, kind).map((line) => ({ path, line })));
+    }
+    const count = (n: number) => `${n} ${n === 1 ? "place" : "places"}`;
+    const places = files.reduce((n, f) => n + f.places, 0);
+    const done = `Renamed ${was} to ${name} in ${count(places)}, in ${files.length === 1 ? files[0].path : `${files.length} files`}.${closed.length ? " History has the project from before." : ""}`;
+    if (!left.length) return store().notify(done);
+    const [first] = left;
+    store().notify(`${done} The old name is still in ${count(left.length)} the language server does not follow, the first in ${first.path}, line ${first.line}. Change ${left.length === 1 ? "it" : "them"} by hand.`, true, {
+      label: "Go to it",
+      run: () => void openFile(first.path, first.line),
+    });
   });
+}
+
+/** A file a name is being changed in. */
+interface Renamed {
+  path: string;
+  open: boolean;
+  text: string;
+  edits: ServerEdit[];
+  places: number;
+  /** What is on disk before and after. */
+  was: string;
+  now: string;
+}
+
+/**
+ * Write a renamed name's files and change those open in the editor, all or none: what went wrong,
+ * or null when it is done.
+ */
+async function writeRenamed(root: string, files: Renamed[], name: string): Promise<string | null> {
+  const written: Renamed[] = [];
+  try {
+    for (const f of files) {
+      if (!(await api.fileSave(root, f.path, f.now, f.was))) throw new Error(`${f.path} was changed by another program meanwhile.`);
+      written.push(f);
+    }
+    // Nothing is waited for from here to the end, so nothing can be typed in between.
+    const shown = files.filter((f) => store().root === root && buffers.has(f.path) && !(!f.open && buffers.same(f.path, f.now)));
+    if (shown.some((f) => !buffers.same(f.path, f.text))) throw new Error("The text changed meanwhile.");
+    for (const f of shown) {
+      const changes = changesFor(buffers.text(f.path)!, f.edits, name) ?? [];
+      buffers.markSaved(f.path, f.now);
+      buffers.change(f.path, changes);
+    }
+    return null;
+  } catch (e) {
+    const stuck: string[] = [];
+    for (const f of written) if (!(await api.fileSave(root, f.path, f.was, f.now).catch(() => false))) stuck.push(f.path);
+    return `${errorOf(e).message} ${stuck.length ? `The new name could not be taken back out of ${stuck.join(", ")}.` : "Nothing was renamed; try again."}`;
+  }
 }
 
 /** Files changed outside the app: reload clean buffers, leave edited ones alone. */
@@ -1233,10 +1288,12 @@ export async function openWeb(page: "guide" | "releases" | "report") {
   });
 }
 
+let findsAsked = 0;
+
 /** Open the PDF panel's search box, or go back to it when it is open. */
 export function findInPdf() {
-  const { layout, pdfFind } = store();
-  store().set({ pdfFind: pdfFind + 1, layout: layout === "editor" ? "split" : layout });
+  const { layout } = store();
+  store().set({ pdfFind: ++findsAsked, layout: layout === "editor" ? "split" : layout });
 }
 
 export async function jumpToPdf() {
@@ -1325,7 +1382,7 @@ export async function importBundle(path?: string) {
     const from = info.manifest.author.name;
     if (!info.matchesOpenProject && info.knownPath) {
       if (!(await saveAll())) return;
-      await enter(await api.projectOpen(info.knownPath));
+      await enter(api.projectOpen(info.knownPath));
     } else if (!info.matchesOpenProject) {
       const ok = await confirm(
         `Open “${info.manifest.project.name}” from ${from}?`,
@@ -1336,7 +1393,7 @@ export async function importBundle(path?: string) {
       const parent = await openDialog({ directory: true, title: "Choose where to put the project" });
       if (typeof parent !== "string") return;
       if (!(await saveAll())) return;
-      await enter(await api.bundleImportNew(picked, parent));
+      await enter(api.bundleImportNew(picked, parent));
       store().notify(`Opened ${info.manifest.project.name} from ${from}`);
       return;
     }
@@ -1399,8 +1456,9 @@ export async function openWordFile() {
   if (!(await saveAll())) return;
   await guard(async () => {
     store().notify("Turning the Word file into LaTeX…");
-    const made = await api.wordImport(source, parent);
-    await enter(made.opened);
+    const importing = api.wordImport(source, parent);
+    await enter(importing.then((m) => m.opened));
+    const made = await importing;
     const pictures = projectFiles().some((p) => p.startsWith("media/"));
     const parts = ["Opened the Word file as a new project."];
     if (pictures) parts.push("Its pictures are in the media folder.");

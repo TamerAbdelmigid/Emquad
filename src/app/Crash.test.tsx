@@ -5,11 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => null, save: async () => null }));
 const recorded: string[] = [];
 const saved: string[] = [];
+const opened: string[] = [];
 vi.mock("../ipc/api", async (original) => {
   const real = await original<typeof import("../ipc/api")>();
   const fake: Record<string, unknown> = {
     problemRecord: async (what: string) => void recorded.push(what),
     fileSave: async (_root: string, _path: string, text: string) => (saved.push(text), false),
+    projectOpen: async (dir: string) => {
+      opened.push(dir);
+      throw { code: "not_a_project", message: "enough for this test" };
+    },
     fileRead: async () => ({ text: "theirs\n" }),
   };
   return { ...real, api: new Proxy(fake, { get: (all, name: string) => all[name] ?? (async () => null) }) };
@@ -53,5 +58,19 @@ describe("when the window cannot be drawn", () => {
     expect(await screen.findByText("Which version should be kept?")).toBeTruthy();
     expect(saved).toEqual(["xone\n"]);
     expect(buffers.text("a.tex")).toBe("xone\n");
+  });
+});
+
+describe("loading the page again", () => {
+  it("opens the project it was loaded again for, once", async () => {
+    const { reopenAfterReload, reopenProject } = await import("./actions");
+    buffers.closeAll();
+    store().set({ root: null, tabs: [], active: null, ask: null });
+    reopenAfterReload("C:/p");
+    await reopenProject();
+    await reopenProject();
+    reopenAfterReload(null);
+    await reopenProject();
+    expect(opened).toEqual(["C:/p"]);
   });
 });

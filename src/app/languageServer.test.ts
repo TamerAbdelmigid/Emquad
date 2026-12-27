@@ -6,7 +6,7 @@ let starting: () => Promise<boolean> = async () => true;
 vi.mock("../ipc/api", () => ({ api: { lspSend: async () => {}, lspRestart: (root: string) => (starts.push(root), starting()) } }));
 vi.mock("../features/editor/lsp", () => ({ startLsp: vi.fn(), stopLsp: vi.fn(), lspActive: () => false, lspFor: () => [] }));
 
-const { serverFor, serverStopped } = await import("./languageServer");
+const { serverFor, serverStopped, serverStops } = await import("./languageServer");
 const { store } = await import("../state/store");
 const on = () => store().languageServer;
 
@@ -53,6 +53,16 @@ describe("the language server", () => {
     serverFor(null);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(starts).toHaveLength(2);
+  });
+
+  it("is started again when it stopped while its project was being opened", async () => {
+    serverFor(null);
+    const before = serverStops();
+    serverStopped();
+    serverFor("C:/q", before);
+    expect(on()).toBe(false);
+    await vi.advanceTimersByTimeAsync(600);
+    expect([starts, on()]).toEqual([["C:/q"], true]);
   });
 
   it("is not taken to run when it stops while it is being started", async () => {

@@ -41,6 +41,34 @@ export function withChanges(text: string, changes: Change[]): string {
   return out + text.slice(at);
 }
 
+/** Whether a text defines the command `name`. */
+export const definesCommand = (text: string, name: string): boolean =>
+  new RegExp(`\\\\(?:(?:re|provide)?newcommand|(?:New|Renew|Provide|Declare)[A-Za-z]+|[egx]?def|let|newcount|newlength|newsavebox|newif)\\*?\\s*\\{?\\s*\\\\${name}(?![A-Za-z@])`).test(text);
+
+/**
+ * The lines, from 1, where a name that was renamed is still used: the language server knows only
+ * the usual commands, and only the files the document reads. A "name" may be a label or a key.
+ */
+export function usesLeft(text: string, name: string, kind: "command" | "label" | "key" | "name"): number[] {
+  // Comments are blanked out, keeping every place where it is.
+  const code = text.replace(/(?<!\\)((?:\\\\)*)%[^\r\n]*/g, (all, before: string) => before + " ".repeat(all.length - before.length));
+  const at: number[] = [];
+  if (kind === "command") {
+    for (const m of code.matchAll(new RegExp(`\\\\${name}(?![A-Za-z@])`, "g"))) at.push(m.index);
+  } else {
+    const [label, key] = [kind !== "key", kind !== "label"];
+    const words = [label && "ref|label", key && "cite"].filter(Boolean).join("|");
+    // \ref{a}, \cref{a,b}, \crefrange{a}{b}, \citep[p. 2]{a}; \hyperref[a]; label = a, crossref = {a}.
+    const forms = [new RegExp(`\\\\[A-Za-z]*(?:${words})[A-Za-z]*\\*?\\s*(?:\\[[^\\]]*\\]\\s*)*((?:\\{[^{}]*\\}\\s*)+)`, "gi")];
+    if (label) forms.push(/\\hyperref\s*\[([^\]]*)\]/g, /\blabel\s*=\s*\{?([^{}\],]*)/g);
+    if (key) forms.push(/\b(?:crossref|xref|xdata|entryset|related)\s*=\s*[{"]([^{}"]*)/gi);
+    for (const form of forms) {
+      for (const m of code.matchAll(form)) if (m[1].split(/[{},]/).some((n) => n.trim() === name)) at.push(m.index);
+    }
+  }
+  return at.sort((a, b) => a - b).map((i) => code.slice(0, i).split("\n").length);
+}
+
 /** Why a name cannot be given, or null when it can. */
 export function nameProblem(name: string, command: boolean): string | null {
   if (command) return /^[A-Za-z@]+$/.test(name) ? null : "The name of a command has only letters in it.";
