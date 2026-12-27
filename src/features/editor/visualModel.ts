@@ -29,6 +29,8 @@ export type Piece =
   | { kind: "block"; from: number; to: number; label: string }
   /** Draw this range, a command of the document's own that takes nothing, as what it prints. */
   | { kind: "macro"; from: number; to: number; text: string }
+  /** Draw this range, a character LaTeX needs a backslash before, as the character. */
+  | { kind: "char"; from: number; to: number; text: string }
   /** Draw this range, an environment the editor cannot draw itself (a TikZ picture, say), as it prints in the PDF. */
   | { kind: "latexblock"; from: number; to: number; name: string; source: string }
   /** Draw this range, a \label, as a small mark: it prints nothing. */
@@ -470,15 +472,15 @@ export function visualPieces(text: string, selection: Range[], report?: { touche
     if (label && from > begin && free(from, to) && !touched(from, to)) pieces.push({ kind: "block", from, to, label });
   }
 
-  // Ties: a ~ prints as a space no line breaks at.
-  if (text.includes("~")) {
-    const verbatim = new Taken();
-    for (const m of text.matchAll(VERBATIM)) verbatim.add(m.index, m.index + m[0].length);
-    for (const m of text.matchAll(/(?<!\\)~/g)) {
-      const at = m.index;
-      if (at < begin || !free(at, at + 1) || !verbatim.free(at, at + 1) || AS_WRITTEN.test(text.slice(Math.max(lineStart(at), at - 300), at))) continue;
-      pieces.push({ kind: "style", from: at, to: at + 1, style: "tie" });
-    }
+  // Ties: a ~ prints as a space no line breaks at. And characters such as \%, which print
+  // without their backslash.
+  const verbatim = new Taken();
+  for (const m of text.matchAll(VERBATIM)) verbatim.add(m.index, m.index + m[0].length);
+  for (const m of text.matchAll(/(?<!\\)(?:~|\\[%&_#$])/g)) {
+    const [from, to] = [m.index, m.index + m[0].length];
+    if (from < begin || !free(from, to) || !verbatim.free(from, to) || AS_WRITTEN.test(text.slice(Math.max(lineStart(from), from - 300), from))) continue;
+    if (m[0] === "~") pieces.push({ kind: "style", from, to, style: "tie" });
+    else if (!touched(from, to)) pieces.push({ kind: "char", from, to, text: m[0][1] });
   }
 
   // Lists: each item drawn as its bullet or number, and the lines that only begin and end a list

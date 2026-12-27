@@ -77,13 +77,13 @@ button.tag:hover{box-shadow:0 0 0 1px currentColor}
 .pstrip{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 12px 8px;font-size:12.5px;color:var(--mu)}
 .pstrip span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pstrip b{font:500 12px var(--mono);color:var(--tx)}
-.pstrip .btn{padding:3px 10px;font-size:12px;flex:none}
+.pstrip .btn{min-height:26px;padding:3px 10px;font-size:12px;flex:none}
 /* The words of a page, unseen over its picture, laid out as pdf.js places them. */
 .pdf-words{position:absolute;inset:0;overflow:clip;line-height:1;text-align:initial;transform-origin:0 0;text-size-adjust:none;forced-color-adjust:none;--scale-round-x:1px;--scale-round-y:1px;--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor) * var(--min-font-size));--min-font-size-inv:calc(1 / var(--min-font-size))}
 .pdf-words :is(span,br){position:absolute;color:transparent;white-space:pre;cursor:text;transform-origin:0 0;user-select:text}
 .pdf-words>:not(.markedContent),.pdf-words .markedContent span:not(.markedContent){--font-height:0;--scale-x:1;--rotate:0deg;font-size:calc(var(--text-scale-factor) * var(--font-height));transform:rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv))}
 .pdf-words .markedContent{display:contents}
-.pdf-words ::selection{background:var(--hl);color:transparent}
+.pdf-words ::selection{background:var(--pdf-sel);color:transparent}
 .pdf-words br::selection{background:transparent}
 .pdf-link{position:absolute;padding:0;border-radius:2px;background:transparent;cursor:pointer}
 .pdf-link:hover,.pdf-link:focus-visible{background:var(--hl)}

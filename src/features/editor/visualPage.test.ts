@@ -572,6 +572,39 @@ describe("page view: changes since a snapshot", () => {
   });
 });
 
+describe("page view: figures, labels and characters", () => {
+  const B = String.fromCharCode(92);
+  const text = (view: EditorView) => view.state.doc.toString();
+  const FIGURE = `${B}begin{document}\nBefore~it, 5${B}% of a${B}_b, ${B}url{x~y}.\n\n${B}begin{figure}[!htbp]\n  ${B}centering\n  ${B}caption{What it shows.}\n  ${B}label{fig:one}\n${B}end{figure}\nAfter.\n${B}end{document}\n`;
+
+  it("draws a figure without its LaTeX, its label as a flag, and takes no part of either by Backspace", () => {
+    const view = editor(FIGURE, FIGURE.indexOf("After."));
+    const shown = view.contentDOM.textContent ?? "";
+    expect(shown).toContain("What it shows.");
+    expect(shown).not.toMatch(/begin\{figure|end\{figure|centering|fig:one/);
+    pageBackspace(view);
+    expect(text(view)).toBe(FIGURE);
+    view.dispatch({ selection: { anchor: FIGURE.indexOf("What it") } });
+    pageBackspace(view);
+    expect(text(view)).toContain(`${B}begin{figure}[!htbp]`);
+    expect(text(view)).toContain(`${B}label{fig:one}`);
+    expect(text(view)).toContain(`${B}end{figure}`);
+  });
+
+  it("shows a figure with nothing in it to see as it is written", () => {
+    const doc = `${B}begin{document}\nA.\n${B}begin{figure}\n  ${B}centering\n${B}end{figure}\nB.\n${B}end{document}\n`;
+    expect(editor(doc, doc.indexOf("B.")).contentDOM.textContent).toContain("figure");
+  });
+
+  it("draws an escaped character as itself, taken whole by Backspace, and a tie as a space except in an address", () => {
+    const view = editor(FIGURE, FIGURE.indexOf(" of a"));
+    expect([...view.contentDOM.querySelectorAll(".cm-v-char")].map((e) => e.textContent)).toEqual(["%", "_"]);
+    expect([...view.contentDOM.querySelectorAll(".cm-v-tie")]).toHaveLength(1);
+    pageBackspace(view);
+    expect(text(view)).toBe(FIGURE.replace(`5${B}%`, "5"));
+  });
+});
+
 describe("page view: the bridge to LaTeX", () => {
   const text = (view: EditorView) => view.state.doc.toString();
 

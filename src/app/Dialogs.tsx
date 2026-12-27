@@ -206,7 +206,7 @@ function AskDialog() {
               {ask.otherLabel}
             </button>
           )}
-          <button type="submit" className={`btn ${ask.danger ? "dark" : "go"}`} autoFocus={!isPrompt}>
+          <button type="submit" data-first={ask.otherLabel ? "" : undefined} className={`btn ${ask.danger ? "dark" : "go"}`} autoFocus={!isPrompt}>
             {ask.confirmLabel}
           </button>
         </div>
@@ -922,7 +922,7 @@ function PictureDialog({ onClose }: { onClose: () => void }) {
             Open its source
           </button>
         )}
-        <button className="btn go" autoFocus onClick={onClose}>
+        <button className="btn go" data-first="" onClick={onClose}>
           Close
         </button>
       </div>
@@ -1017,7 +1017,7 @@ export function SettingsDialog({ onClose, firstRun = false }: { onClose: () => v
             <label className="ck">
               <input id="set-autosave" type="checkbox" checked={autosave} onChange={(e) => setAutosave(e.target.checked)} />
               <span>Save by itself</span>
-              <small>what you type is saved when you pause, without recompiling</small>
+              <small>saves when you pause, without recompiling</small>
             </label>
             <label className="ck">
               <input id="set-cos" type="checkbox" checked={compileOnSave} onChange={(e) => setCompileOnSave(e.target.checked)} />

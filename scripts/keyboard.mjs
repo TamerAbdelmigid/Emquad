@@ -38,7 +38,7 @@ const send = (method, params = {}) =>
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const evaluate = async (expression) => (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result?.result?.value;
 
-const CODES = { Tab: 9, Enter: 13, Escape: 27, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, ArrowRight: 39, F10: 121, "=": 187, Alt: 18 };
+const CODES = { Tab: 9, Enter: 13, Escape: 27, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, ArrowRight: 39, F5: 116, F10: 121, "=": 187, Alt: 18 };
 async function key(name, mods = {}) {
   const modifiers = (mods.alt ? 1 : 0) | (mods.ctrl ? 2 : 0) | (mods.shift ? 8 : 0);
   const code = CODES[name] ?? name.toUpperCase().charCodeAt(0);
@@ -336,6 +336,28 @@ await sleep(200);
 await typeKeys("so ");
 await check(await evaluate(inPage(`return v.state.doc.toString().includes(" and so " + B + "textbf{bolder(s)}, with");`)), "typed after a plain word just before a bold one, letters stay plain");
 await evaluate(inPage(`const t = v.state.doc.toString(); const at = t.indexOf(" and so "); v.dispatch({ changes: { from: at, to: t.indexOf(", with a formula"), insert: "" }, userEvent: "input" }); return true;`));
+
+// Files: the keys that go through them and close them, and the ones that would load the page again.
+await evaluate("window.__SAME_PAGE = true");
+await key("F5");
+await key("r", { ctrl: true });
+await sleep(1500);
+await check(await evaluate("window.__SAME_PAGE === true"), "F5 and Ctrl+R do not load the window again");
+for (let i = 0; i < 120 && (await evaluate("window.emquad.store().compiling")); i++) await sleep(500);
+await evaluate(`(async () => { const { act } = window.emquad; await window.__TAURI_INTERNALS__.invoke("file_write", { path: "other.tex", text: "Another file." }); await act.refreshTree(); await act.openFile("other.tex"); return true; })()`);
+await sleep(500);
+const shownFile = () => evaluate("window.emquad.store().active");
+await key("Tab", { ctrl: true });
+await check((await shownFile()) === "main.tex" && (await focusIn(".cm-editor")), "Ctrl+Tab goes to the next open file, the keyboard in it");
+await key("Tab", { ctrl: true, shift: true });
+await check((await shownFile()) === "other.tex", "Ctrl+Shift+Tab goes back");
+await typeKeys("x");
+await key("w", { ctrl: true });
+await sleep(300);
+await check((await evaluate("document.activeElement?.textContent?.trim()")) === "Save", "Ctrl+W on a file with changes asks, with the keyboard on Save");
+await key("Enter");
+await sleep(600);
+await check((await shownFile()) === "main.tex" && !(await evaluate("window.emquad.store().tabs.some((t) => t.path === 'other.tex')")), "and Enter saves it and closes it");
 
 // History.
 await key("H", { ctrl: true, shift: true });

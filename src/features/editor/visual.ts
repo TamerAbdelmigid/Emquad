@@ -459,7 +459,7 @@ const revealed = StateField.define<Range | null>({
 });
 
 /** Pieces that cover source with something else, which the cursor cannot be put inside by hand. */
-const COVERS = new Set<Piece["kind"]>(["hide", "math", "table", "image", "cite", "bullet", "ref", "footnote", "block", "fold", "macro", "latexblock", "anchor"]);
+const COVERS = new Set<Piece["kind"]>(["hide", "math", "table", "image", "cite", "bullet", "ref", "footnote", "block", "fold", "macro", "char", "latexblock", "anchor"]);
 
 /**
  * What the page view shows as source: what was asked for with Ctrl+/, and anything the cursor has
@@ -528,6 +528,8 @@ function build(state: EditorState): Drawn {
     else if (p.kind === "cite") {
       const { label, detail, unknown } = describeCitation(p.keys, index);
       out.push(Decoration.replace({ widget: new CiteWidget(label, detail, unknown) }).range(p.from, p.to));
+    } else if (p.kind === "char") {
+      out.push(Decoration.replace({ widget: new LabelWidget(p.text, "", "cm-v-char") }).range(p.from, p.to));
     } else if (p.kind === "macro") {
       out.push(Decoration.replace({ widget: new LabelWidget(p.text, "A command of this document's own", "cm-v-macro") }).range(p.from, p.to));
     } else if (p.kind === "anchor") {
