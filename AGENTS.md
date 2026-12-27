@@ -50,7 +50,7 @@ Each completed change set, the work of one branch that lands on `main`, gets one
 - **The section** is headed `## X.Y.Z - YYYY-MM-DD`, opens with a line saying what the version is about, then lists in plain bullets what a user now sees or can do differently, the way `docs/user-guide.md` would put it. Fixes that a user could have met are listed; internal work is summed up in a line, if at all.
 - **The same number** is written in `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, the "Current version" line of `README.md`, and the newest changelog heading. `pnpm verify` fails when any of them differ.
 - **The commit** that bumps the version and writes its section starts its subject with the version, as in `0.9.0: Show a word count in the status line`. Other commits on the branch do not mention one.
-- **Pushing:** `main` goes to `origin` (the private GitHub repository) once the owner has approved a merge and the merged `main` passes `pnpm verify`. Branches are not pushed unless the owner asks. No tags or GitHub releases are made unless the owner asks for one; one made then is an annotated tag `vX.Y.Z` on that version's commit on `main`.
+- **Pushing:** `main` goes to `origin` (the public GitHub repository) once the owner has approved a merge and the merged `main` passes `pnpm verify`. Branches are not pushed unless the owner asks. No tags or GitHub releases are made unless the owner asks for one; one made then is an annotated tag `vX.Y.Z` on that version's commit on `main`.
 
 ## Tiers
 

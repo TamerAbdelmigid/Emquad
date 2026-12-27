@@ -129,6 +129,9 @@
     await until("the misspelled word to be underlined", () => $$(".cm-misspelled").some((w) => w.textContent === "sentense"), 30000);
     await ok(true, "the bundled dictionary loads and a misspelled word is underlined");
 
+    // The Export button saves everything first; this asks for the bundle directly, so it waits
+    // for the text to be saved by itself, which would otherwise change a file during the check.
+    await until("the text to be saved by itself", () => !$(".stab.on .dot"));
     const sent = await invoke("bundle_export", { dest: `${work}\\smoke.emquad`, note: "", includePdf: true, includePackages: true, includeComments: true });
     await ok(sent.includes.pdf, "a bundle with the PDF can be exported");
     await ok(sent.includes.packages, "and it carries the LaTeX packages, checked to compile with no internet");
