@@ -100,6 +100,9 @@ pub struct ProjectIndex {
     /// The class the main file's document is of, such as "article" or "report"; empty when it
     /// names none.
     pub document_class: String,
+    /// The `.tex` files the document does not read, such as the source of a figure it takes as a
+    /// picture. Empty when it cannot be told for certain which it reads.
+    pub apart: Vec<String>,
 }
 
 /// How the last compile numbered a label.
@@ -578,7 +581,7 @@ fn loaded_packages(text: &str) -> Vec<String> {
 }
 
 /// A line without its comment.
-fn uncomment(line: &str) -> &str {
+pub(crate) fn uncomment(line: &str) -> &str {
     let mut escaped = false;
     for (i, ch) in line.char_indices() {
         if ch == '%' && !escaped {
@@ -587,6 +590,82 @@ fn uncomment(line: &str) -> &str {
         escaped = ch == '\\' && !escaped;
     }
     line
+}
+
+pattern!(
+    READS,
+    r"\\(?:input|include|subfile|subfileinclude|includestandalone|InputIfFileExists|IfFileExists|loadglsentries|bibliography|addbibresource|lstinputlisting|verbatiminput|VerbatimInput)\s*(?:\[[^\]]*\])?\s*(?:\{([^{}]*)\}|([^\s{}\[\\]+))"
+);
+pattern!(
+    READS_FROM,
+    r"\\(?:sub)?(?:import|includefrom|inputfrom)\*?\s*\{([^{}]*)\}\s*\{([^{}]*)\}"
+);
+pattern!(
+    PICTURE,
+    r"\\includegraphics\*?\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}"
+);
+
+/// The `.tex` files, of those in `texts` (each by its path, without comments), that the document
+/// starting at `main` does not read. None when it cannot be told: the document takes a file's
+/// name from a command, or a file that seems unread is named somewhere in it.
+fn apart(texts: &BTreeMap<String, String>, main: &str) -> Vec<String> {
+    let known: HashMap<String, &String> = texts.keys().map(|k| (k.to_lowercase(), k)).collect();
+    if !texts.contains_key(main) {
+        return Vec::new();
+    }
+    let folder = |path: &str| path.rfind('/').map_or("", |i| &path[..=i]).to_string();
+    let find = |base: &str, name: &str| -> Option<String> {
+        let parts = crate::project::clean_rel(&format!("{base}{}", name.trim())).ok()?;
+        let path = parts.join("/").to_lowercase();
+        known
+            .get(&path)
+            .or_else(|| known.get(&format!("{path}.tex")))
+            .map(|k| k.to_string())
+    };
+    let mut read = BTreeSet::from([main.to_string()]);
+    let mut left = vec![main.to_string()];
+    while let Some(path) = left.pop() {
+        let text = &texts[&path];
+        let named = READS
+            .captures_iter(text)
+            .filter_map(|c| c.get(1).or(c.get(2)))
+            .map(|m| m.as_str().to_string());
+        let from_folders = READS_FROM
+            .captures_iter(text)
+            .map(|c| format!("{}/{}", &c[1], &c[2]));
+        for name in named.chain(from_folders) {
+            if name.contains(['\\', '#']) {
+                return Vec::new();
+            }
+            for base in [folder(main), folder(&path), String::new()] {
+                if let Some(found) = find(&base, &name)
+                    && read.insert(found.clone())
+                {
+                    left.push(found);
+                }
+            }
+        }
+    }
+    let document: Vec<_> = read
+        .iter()
+        .map(|p| PICTURE.replace_all(&texts[p], ""))
+        .collect();
+    let named_in_it = |path: &str| {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let stem = name.strip_suffix(".tex").unwrap_or(name);
+        document.iter().any(|text| {
+            text.match_indices(stem).any(|(at, _)| {
+                let rest = &text[at + stem.len()..];
+                let rest = rest.strip_prefix(".tex").unwrap_or(rest).trim_start();
+                text[..at].ends_with(['{', '/', ',']) && rest.starts_with(['}', ','])
+            })
+        })
+    };
+    texts
+        .keys()
+        .filter(|p| !read.contains(*p) && !named_in_it(p))
+        .cloned()
+        .collect()
 }
 
 pub fn build(project: &Project) -> Result<ProjectIndex> {
@@ -609,6 +688,7 @@ pub fn build_with(project: &Project, bibs: &BibCache) -> Result<ProjectIndex> {
     let mut named_bibs = BTreeSet::new();
     let mut inside_bibs = BTreeSet::new();
     let mut document_class = String::new();
+    let mut texts = BTreeMap::new();
     for (rel, path) in project.walk_files()? {
         let is_tex = rel.ends_with(".tex");
         let is_style = rel.ends_with(".sty") || rel.ends_with(".cls");
@@ -630,6 +710,10 @@ pub fn build_with(project: &Project, bibs: &BibCache) -> Result<ProjectIndex> {
             {
                 document_class = c[1].to_string();
             }
+            texts.insert(
+                rel.clone(),
+                text.lines().map(uncomment).collect::<Vec<_>>().join("\n"),
+            );
             labels.extend(LABEL.captures_iter(text).map(|c| c[1].to_string()));
             places.extend(label_places(&rel, text));
             keys.extend(BIB_ITEM.captures_iter(text).map(|c| c[1].to_string()));
@@ -688,6 +772,7 @@ pub fn build_with(project: &Project, bibs: &BibCache) -> Result<ProjectIndex> {
         style_packages,
         label_numbers: compiled_numbers(project),
         document_class,
+        apart: apart(&texts, &project.info.main_file),
     })
 }
 
@@ -712,6 +797,41 @@ mod tests {
         let index = build(&p).unwrap();
         assert_eq!(index.labels, ["eq:polar", "sec:proof"]);
         assert_eq!(index.cite_keys, ["byhand", "knuth84", "lamport94"]);
+    }
+
+    #[test]
+    fn a_file_the_document_does_not_read_is_apart_from_it() {
+        let texts = |main: &str| -> BTreeMap<String, String> {
+            [
+                ("main.tex", main),
+                ("parts/one.tex", "\\input parts/deep\n"),
+                ("parts/deep.tex", "x"),
+                ("figures/map.tex", "\\begin{tikzpicture}"),
+                ("draw.tex", "\\input{figures/map}"),
+            ]
+            .map(|(p, t)| (p.to_string(), t.to_string()))
+            .into()
+        };
+        let read = "\\input{parts/one}\\includegraphics[width=1cm]{figures/map} The map, seen.";
+        assert_eq!(
+            apart(&texts(read), "main.tex"),
+            ["draw.tex", "figures/map.tex"]
+        );
+        // Named in some other way, it may be read.
+        assert_eq!(
+            apart(
+                &texts(&format!("{read}\\drawing{{figures/map}}")),
+                "main.tex"
+            ),
+            ["draw.tex"]
+        );
+        // A name made by a command could be any file's.
+        assert!(apart(&texts(&format!("{read}\\input{{parts/\\x}}")), "main.tex").is_empty());
+        assert!(apart(&texts(read), "gone.tex").is_empty());
+        assert_eq!(
+            apart(&texts("\\import{parts/}{one}"), "main.tex"),
+            ["draw.tex", "figures/map.tex"]
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@ import type { BundleInfo } from "./bindings/BundleInfo";
 import type { ChangedFile } from "./bindings/ChangedFile";
 import type { Comment } from "./bindings/Comment";
 import type { Decision } from "./bindings/Decision";
+import type { Drawing } from "./bindings/Drawing";
 import type { Engines } from "./bindings/Engines";
 import type { FileContent } from "./bindings/FileContent";
 import type { FileDiff } from "./bindings/FileDiff";
@@ -30,6 +31,7 @@ export type {
   ChangedFile,
   Comment,
   Decision,
+  Drawing,
   Engines,
   FileDiff,
   HistoryList,
@@ -72,7 +74,7 @@ export function errorOf(e: unknown): AppError {
 
 export const api = {
   settingsGet: () => invoke<Settings>("settings_get"),
-  settingsUpdate: (patch: { displayName?: string; compileOnSave?: boolean; editorFontSize?: number; theme?: string; spellcheck?: string; recentSymbols?: string[] }) =>
+  settingsUpdate: (patch: { displayName?: string; compileOnSave?: boolean; autosave?: boolean; editorFontSize?: number; theme?: string; spellcheck?: string; recentSymbols?: string[] }) =>
     invoke<Settings>("settings_update", patch),
   dictionaryAdd: (word: string) => invoke<Settings>("dictionary_add", { word }),
   dictionaryRemove: (word: string) => invoke<Settings>("dictionary_remove", { word }),
@@ -91,10 +93,12 @@ export const api = {
   projectSetSpellcheck: (language: string) => invoke<ProjectInfo>("project_set_spellcheck", { language }),
   windowNew: () => invoke<void>("window_new"),
   enginesAvailable: () => invoke<Engines>("engines_available"),
-  uiStateSave: (json: string) => invoke<void>("ui_state_save", { json }),
+  uiStateSave: (root: string, json: string) => invoke<void>("ui_state_save", { root, json }),
 
   fileRead: (path: string) => invoke<FileContent>("file_read", { path }),
   fileWrite: (path: string, text: string) => invoke<void>("file_write", { path, text }),
+  /** Save a file of the project at `root`, only if it still holds `was`; whether it was saved. */
+  fileSave: (root: string, path: string, text: string, was: string) => invoke<boolean>("file_save", { root, path, text, was }),
   fileCreate: (path: string, isDir: boolean) => invoke<TreeNode[]>("file_create", { path, isDir }),
   fileRename: (from: string, to: string) => invoke<TreeNode[]>("file_rename", { from, to }),
   fileDelete: (path: string) => invoke<TreeNode[]>("file_delete", { path }),
@@ -117,16 +121,22 @@ export const api = {
   commentsReanchor: (moved: { id: string; quote: string; before: string; after: string; line: number }[]) =>
     invoke<Comment[]>("comments_reanchor", { moved }),
 
-  compileRun: () => invoke<BuildOutput>("compile_run"),
+  /** Compile the document, or with `alone` that one file on its own. The calls below that take `alone` speak of that file's own PDF. */
+  compileRun: (alone: string | null = null) => invoke<BuildOutput>("compile_run", { alone }),
   compileCancel: () => invoke<void>("compile_cancel"),
-  pdfRead: () => invoke<ArrayBuffer>("pdf_read"),
-  pdfSave: (dest: string) => invoke<void>("pdf_save", { dest }),
-  synctexForward: (file: string, line: number) =>
-    invoke<PdfRect | null>("synctex_forward", { file, line }),
-  synctexInverse: (page: number, x: number, y: number) =>
-    invoke<SourcePos | null>("synctex_inverse", { page, x, y }),
+  /** What picture there is of what a `.tex` file draws. */
+  drawingFind: (path: string) => invoke<Drawing | null>("drawing_find", { path }),
+  /** Open a web or mail address from the PDF in the browser or mail program. */
+  linkOpen: (url: string) => invoke<void>("link_open", { url }),
+  pdfRead: (alone: string | null = null) => invoke<ArrayBuffer>("pdf_read", { alone }),
+  pdfSave: (dest: string, alone: string | null = null) => invoke<void>("pdf_save", { dest, alone }),
+  synctexForward: (file: string, line: number, alone: string | null = null) =>
+    invoke<PdfRect | null>("synctex_forward", { file, line, alone }),
+  synctexInverse: (page: number, x: number, y: number, alone: string | null = null) =>
+    invoke<SourcePos | null>("synctex_inverse", { page, x, y, alone }),
   synctexPageStarts: (file: string) => invoke<PageStart[]>("synctex_page_starts", { file }),
-  synctexBlock: (file: string, from: number, to: number) => invoke<PdfRect | null>("synctex_block", { file, from, to }),
+  synctexBlock: (file: string, from: number, to: number, alone: string | null = null) =>
+    invoke<PdfRect | null>("synctex_block", { file, from, to, alone }),
 
   historyList: () => invoke<HistoryList>("history_list"),
   historySnapshot: (label: string) => invoke<string>("history_snapshot", { label }),

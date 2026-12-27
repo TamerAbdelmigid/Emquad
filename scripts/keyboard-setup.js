@@ -9,7 +9,8 @@
   try {
     while (!window.emquad) await sleep(100);
     const { act, store } = window.emquad;
-    await invoke("settings_update", { displayName: "Keyboard" });
+    // The script types test text and puts files back itself, so nothing is saved until it says so.
+    await invoke("settings_update", { displayName: "Keyboard", autosave: false });
     store().set({ settings: await invoke("settings_get") });
     const p = await invoke("project_create", { parentDir: window.__E2E_WORK, name: "keys", template: "article" });
     await act.openProject(p.root);

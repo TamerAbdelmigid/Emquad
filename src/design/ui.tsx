@@ -64,6 +64,8 @@ export function Menu({
     if (!open) return;
     // Keyboard users land on the first action, and return to the menu's button on Escape.
     items_()[0]?.focus();
+    // One opened low in a list that scrolls is brought into view whole.
+    ref.current?.querySelector(".menu-list")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     const close = (e: Event) => {
       if (e instanceof KeyboardEvent) {
         if (e.key !== "Escape") return;
@@ -164,7 +166,11 @@ export function Dialog({
   useEffect(() => {
     // The keyboard goes back where it came from when the dialog closes.
     const el = ref.current;
-    if (el && !el.open) el.showModal();
+    if (el && !el.open) {
+      el.showModal();
+      // Where Enter should do what is wanted most often, not the first button there is.
+      el.querySelector<HTMLElement>("[data-first]")?.focus();
+    }
     return () => {
       if (back && back !== document.body && back.isConnected) back.focus();
       else if (standIn) document.getElementById(standIn)?.focus();

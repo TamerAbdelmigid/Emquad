@@ -95,7 +95,8 @@
       await invoke("file_write", { path, text });
       await act.filesChangedOnDisk([path]);
     };
-    await invoke("settings_update", { displayName: "Tamer" });
+    // The script types test text and puts files back itself, so nothing is saved until it says so.
+    await invoke("settings_update", { displayName: "Tamer", autosave: false });
     store().set({ settings: await invoke("settings_get") });
     await until("the start screen", () => $(".start"));
     await ok(!$("dialog[open]"), "with a name set, the welcome prompt does not appear");
@@ -337,6 +338,16 @@
       bar.querySelector("[aria-label=Italic]").click();
       await until("italic from the toolbar", () => doc().includes(`${B}textit{with}`));
       await ok(true, "a selection made with the mouse brings a small toolbar over it, whose Italic writes \\textit");
+      {
+        // Selected words are seen as selected: nothing between the highlight, which is drawn behind
+        // the text, and the text has a colour of its own.
+        select("writing", 7);
+        const lit = await until("the highlight", () => $(".cm-selectionBackground"));
+        const box = lit.getBoundingClientRect();
+        const over = document.elementsFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        const cover = over.filter((e) => e.closest(".cm-content") && !/, 0\)$|^transparent$/.test(getComputedStyle(e).backgroundColor));
+        await ok(over.some((e) => e.matches(".cm-content")) && !cover.length && getComputedStyle(lit).backgroundColor !== getComputedStyle($(".cm-content"), "::before").backgroundColor, "selected words show as selected on the page");
+      }
       // The right-click menu.
       const line = $(".cm-content .cm-line").getBoundingClientRect();
       $(".cm-content").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: line.left + 10, clientY: line.top + 5 }));
@@ -752,6 +763,116 @@
     );
     await until("the cursor to return", () => Math.abs(store().cursor.line - line) <= 1);
     await ok(true, "double-clicking the PDF moves the cursor to that source line");
+
+    // --- the PDF's own words, its page number and its size
+    await until("the words of the page", () => text(".pdf-words").includes("Start writing here."));
+    await ok(true, "the PDF's words can be selected");
+    {
+      const size = () => $(".zoomv").textContent;
+      const was = size();
+      $(".stage").dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -120, clientX: box.left + 5, clientY: box.top }));
+      await until("the PDF to grow", () => parseInt(size()) > parseInt(was));
+      await ok(true, "Ctrl and the wheel make the PDF larger");
+      $(".zoomv").click();
+      (await until("Fit the whole page", () => $$(".menu-item").find((i) => i.textContent.includes("Fit the whole page")))).click();
+      await until("the page to fit again", () => size() === was);
+      await ok(true, "and its menu fits the whole page again");
+    }
+
+    // --- the keys that load a web page again do nothing to it, and what is typed is kept
+    for (const key of [{ key: "r", ctrlKey: true }, { key: "R", ctrlKey: true, shiftKey: true }, { key: "F5", ctrlKey: true, repeat: true }]) {
+      const pressed = new KeyboardEvent("keydown", { ...key, bubbles: true, cancelable: true });
+      document.body.dispatchEvent(pressed);
+      if (!pressed.defaultPrevented) throw new Error(`${key.key} would load the window again`);
+    }
+    await ok(true, "the keys that load a page again do not");
+    {
+      const onDisk = async () => (await invoke("file_read", { path: "main.tex" })).text;
+      const setAutosave = async (autosave) => store().set({ settings: await invoke("settings_update", { autosave }) });
+      await setAutosave(true);
+      buffers.goToLine(line);
+      buffers.insert("Typed. ");
+      await until("the file saved by itself", async () => (await onDisk()).includes("Typed. "), 8000);
+      await until("the tab to say so", () => !$(".stab.on .dot"));
+      await ok(!store().compiling, "what is typed is saved by itself, without compiling");
+      // Another program's change, not told of yet, is never written over.
+      const outside = good.replace("Start writing here.", "Written by another program.");
+      await invoke("file_write", { path: "main.tex", text: outside });
+      buffers.insert("More. ");
+      await sleep(3500);
+      await ok((await onDisk()) === outside && buffers.text("main.tex").includes("More. "), "saving by itself leaves another program's change alone, and what was typed is still there");
+      await setAutosave(false);
+      store().set({ toast: null });
+      // Compiling saves first, and asks: here, to take the other program's text.
+      void act.compile();
+      const which = await until("the question", () => $("dialog[open]"));
+      await ok(which.textContent.includes("Save mine") && (await onDisk()) === outside, "saving it asks which version to keep, before anything is written");
+      await click("Take theirs");
+      await until("their text", () => buffers.text("main.tex") === outside && !$(".stab.on .dot"));
+      await ok((await onDisk()) === outside, "taking theirs puts it on screen, and leaves the file as it is");
+      await until("the compile that asked", () => store().build && !store().compiling, 120000);
+      // A file whose lines end as Windows ends them, not edited here, follows a change made elsewhere.
+      const crlf = (t) => t.replace(/\n/g, "\r\n");
+      await writeOutside({ path: "main.tex", text: crlf(outside) });
+      await writeOutside({ path: "main.tex", text: crlf(good) });
+      await ok(buffers.text("main.tex") === good && !$(".stab.on .dot"), "a file with Windows line endings follows a change made elsewhere");
+      await writeOutside({ path: "main.tex", text: good });
+      await act.compile();
+      await until("the PDF of it", () => text(".pdf-words").includes("Start writing here."));
+    }
+
+    // --- a drawing in a file of its own, which the document does not read
+    {
+      const B = String.fromCharCode(92);
+      const drawing = `${B}begin{picture}(60,30)\n${B}put(0,0){${B}line(2,1){60}}\n${B}put(5,20){a drawing}\n${B}end{picture}\n`;
+      await writeOutside({ path: "figures/drawing.tex", text: drawing });
+      await act.refreshTree();
+      await act.refreshIndex();
+      await until("the drawing to be known as apart", () => store().index.apart.includes("figures/drawing.tex"));
+      await act.openFile("figures/drawing.tex");
+      await click("Visual");
+      await until("the block to say what would draw it", () => text(".cm-v-lb-note").includes("Compile this file"));
+      await ok(true, "a drawing the document does not read says so, and offers to compile it");
+      await click("Compile this file");
+      await until("its own PDF", () => store().alone === "figures/drawing.tex" && !store().compiling, 120000);
+      await until("its words", () => text(".pdf-words").includes("a drawing"));
+      await ok(store().build.ok && text(".pstrip").includes("figures/drawing.tex"), "a file is compiled on its own, and the PDF pane names it");
+      await until("the drawing on the page", () => $(".cm-v-latexblock img"));
+      await ok(true, "and it is drawn in visual mode");
+      await click("Show the document");
+      await until("the document's PDF", () => !store().alone && text(".pdf-words").includes("Start writing here."));
+      await ok(true, "the document's PDF is still there, untouched");
+      // A file with changes asks before it is closed.
+      await click("Code");
+      buffers.insert("% more\n");
+      await until("the unsaved dot", () => $(".stab.on .dot"));
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "w", ctrlKey: true, bubbles: true, cancelable: true }));
+      const ask = await until("the question", () => $("dialog[open]"));
+      await ok(["Cancel", "Don’t save", "Save"].every((l) => Array.from(ask.querySelectorAll("button")).some((b) => b.textContent.trim() === l)), "closing a file with changes offers to save them");
+      await click("Save");
+      await until("the tab closed", () => !store().tabs.some((t) => t.path === "figures/drawing.tex"));
+      await ok((await invoke("file_read", { path: "figures/drawing.tex" })).text.includes("% more"), "and Save saves them");
+      await act.openFile("main.tex");
+
+      // --- formulas in the document's own commands, and a figure without its LaTeX
+      await writeOutside({
+        path: "main.tex",
+        text: good
+          .replace(`${B}begin{document}`, `${B}newcommand{${B}Ainf}{A_{${B}infty}}\n${B}begin{document}`)
+          .replace("Start writing here.", `Start writing here, 5${B}% of it, with $${B}Ainf + 1$.\n\n${B}begin{figure}[!htbp]\n  ${B}centering\n  ${B}caption{Nothing yet.}\n  ${B}label{fig:none}\n${B}end{figure}`),
+      });
+      // The cursor out of the way: a place it is inside of is shown as its LaTeX.
+      buffers.goToLine(1);
+      await click("Visual");
+      await until("the formula", () => $(".cm-v-math .katex"));
+      await until("the document's own command drawn", () => !$(".cm-v-math-bad"));
+      await ok(true, "a formula written with the document's own command is drawn");
+      const page = text(".cm-content");
+      await ok(!/begin\{figure|centering|fig:none|5\\%/.test(page) && page.includes("Nothing yet.") && $$(".cm-v-anchor").some((e) => e.title.includes("fig:none")), "a figure shows its caption without its LaTeX, its label a flag");
+      await click("Code");
+      await writeOutside({ path: "main.tex", text: good });
+      await until("the text put back", () => !text(".cm-content").includes("Ainf"));
+    }
 
     // --- hand off: A exports, B opens it as a new project and edits, A edits too
     await invoke("history_snapshot", { label: "Draft 1" });

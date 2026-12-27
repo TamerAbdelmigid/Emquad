@@ -16,15 +16,21 @@ import { changesOnPage } from "../features/editor/trackChanges";
 import { bodyProblem, commandProblem, compiledLines, defineCommand, myCommands, packagesExplained, replaceable } from "../features/editor/bridge";
 import { openPdf } from "../shared/pdf";
 import { countWords } from "../features/editor/spellModel";
-import type { Diagnostic } from "../ipc/api";
+import type { PDFDocumentProxy } from "pdfjs-dist";
+import type { BuildOutput, Diagnostic, PdfRect } from "../ipc/api";
 import type { TreeNode } from "../ipc/bindings/TreeNode";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { buffers } from "../features/editor/buffers";
 import { startLsp, stopLsp } from "../features/editor/lsp";
 import { loadSpelling } from "../features/editor/spell";
 import { type Comment, type OpenedProject, WORKING, api, errorOf } from "../ipc/api";
-import { confirm, prompt, store } from "../state/store";
+import { choose, confirm, pick, prompt, store } from "../state/store";
+import type { Layout } from "../state/store";
 import { coalesced } from "./coalesced";
+import { setMacros } from "../features/editor/inlineTex";
+import { ownMacros, settingsFiles } from "../features/editor/ownMacros";
+import { type BlockPicture } from "../features/editor/visual";
+import { pdfUrl, pictureUrl } from "../shared/picture";
 import { withoutComments } from "../features/editor/latexComments";
 
 /** Run an action and show any failure to the user instead of losing it. */
@@ -37,22 +43,53 @@ export async function guard<T>(work: () => Promise<T>): Promise<T | undefined> {
   }
 }
 
+const LAYOUTS: Layout[] = ["split", "editor", "pdf"];
 export const clampFiles = (px: number) => Math.round(Math.min(480, Math.max(170, px)));
 export const clampSplit = (share: number) => Math.min(0.8, Math.max(0.2, share));
 export const clampZoom = (zoom: number) => (Number.isFinite(zoom) ? Math.round(Math.min(2, Math.max(0.5, zoom)) * 10) / 10 : 1);
 
-export function persistUi() {
+/** What of the window a project remembers from one time to the next. */
+interface Remembered {
+  tabs?: string[];
+  active?: string | null;
+  /** Each open file's cursor, and the first place in view. */
+  places?: Record<string, { head: number; top?: number }>;
+  layout?: Layout;
+  filesOpen?: boolean;
+  filesWidth?: number;
+  closedFolders?: string[];
+  split?: number;
+  visual?: boolean;
+  pageView?: boolean;
+  pageZoom?: number;
+}
+
+let persistTimer = 0;
+
+export function persistUi(): Promise<void> {
+  window.clearTimeout(persistTimer);
   const s = store();
-  if (!s.root) return;
-  const state = { tabs: s.tabs.map((t) => t.path), active: s.active, filesWidth: s.filesWidth, split: s.split, visual: s.visual, pageView: s.pageView, pageZoom: s.pageZoom };
-  void api.uiStateSave(JSON.stringify(state)).catch(() => {});
+  if (!s.root) return Promise.resolve();
+  const { active, layout, filesOpen, filesWidth, closedFolders, split, visual, pageView, pageZoom } = s;
+  const places = Object.fromEntries(s.tabs.flatMap((t) => (buffers.placeOf(t.path) ? [[t.path, buffers.placeOf(t.path)!]] : [])));
+  const state: Remembered = { tabs: s.tabs.map((t) => t.path), active, places, layout, filesOpen, filesWidth, closedFolders, split, visual, pageView, pageZoom };
+  return api.uiStateSave(s.root, JSON.stringify(state)).catch(() => {});
+}
+
+/** Remember the window once it has been left alone a moment: for what changes with every key, such as the cursor. */
+export function persistSoon() {
+  window.clearTimeout(persistTimer);
+  persistTimer = window.setTimeout(() => void persistUi(), 1500);
 }
 
 async function enter(opened: OpenedProject) {
   // Each project keeps versions while writing on its own clock.
   lastKeptAsked = 0;
+  window.clearTimeout(persistTimer);
   buffers.closeAll();
   compiledTexts.clear();
+  changedElsewhere.clear();
+  documentBuild = null;
   buffers.picturesChanged();
   setComments([]);
   // The language server is set up before any file opens, so each file's editor connects to it.
@@ -66,6 +103,7 @@ async function enter(opened: OpenedProject) {
     tabs: [],
     active: null,
     build: null,
+    alone: null,
     log: [],
     view: "editor",
     highlight: null,
@@ -75,7 +113,7 @@ async function enter(opened: OpenedProject) {
   });
   // The project may check its spelling in a language of its own.
   void applySpelling();
-  let remembered: { tabs?: string[]; active?: string | null; filesWidth?: number; split?: number; visual?: boolean; pageView?: boolean; pageZoom?: number } = {};
+  let remembered: Remembered = {};
   try {
     remembered = JSON.parse(opened.uiState ?? "{}");
   } catch {
@@ -86,7 +124,18 @@ async function enter(opened: OpenedProject) {
   // Visual mode as the project was last left, and on for a project never opened before.
   store().set({ visual: remembered.visual ?? true, pageView: remembered.pageView ?? true, pageZoom: clampZoom(remembered.pageZoom ?? 1) });
   const wanted = remembered.tabs?.length ? remembered.tabs : [opened.info.mainFile];
-  for (const path of wanted.filter(Boolean)) await openFile(path, undefined, true);
+  store().set({
+    layout: LAYOUTS.find((l) => l === remembered.layout) ?? "split",
+    filesOpen: remembered.filesOpen !== false,
+    closedFolders: Array.isArray(remembered.closedFolders) ? remembered.closedFolders.filter((p) => typeof p === "string") : [],
+  });
+  await refreshMacros();
+  // Opened without being shown one after another, so that each is still where it was left when it is.
+  for (const path of wanted.filter(Boolean)) {
+    await openFile(path, undefined, true, false);
+    const place = remembered.places?.[path];
+    if (place && typeof place.head === "number") buffers.setPlace(path, place);
+  }
   const active = remembered.active && buffers.has(remembered.active) ? remembered.active : store().tabs[0]?.path;
   store().set({ active: active ?? null });
   void refreshIndex();
@@ -101,7 +150,7 @@ async function enter(opened: OpenedProject) {
     void api
       .enginesAvailable()
       .then((engines) => {
-        if (engines.tectonic && store().root === opened.root) void compile();
+        if (engines.tectonic && store().root === opened.root) void compile({ alone: null });
       })
       .catch(() => {});
   }
@@ -110,6 +159,7 @@ async function enter(opened: OpenedProject) {
 // Unsaved edits are saved before another project is opened: once it is, a save would go to it.
 export const openProject = async (dir: string) => {
   if (!(await saveAll())) return;
+  await persistUi();
   await guard(async () => enter(await api.projectOpen(dir)));
 };
 
@@ -133,12 +183,14 @@ export async function createProject(name: string, template: string) {
  * user decides.
  */
 export async function mayCloseWindow(): Promise<boolean> {
+  await persistUi();
   if (await saveAll().catch(() => false)) return true;
   return confirm("Close without saving?", "Some changes could not be saved, and will be lost if this window closes.", "Close anyway", true);
 }
 
 export async function closeProject() {
   if (!(await saveAll())) return;
+  await persistUi();
   await api.projectClose();
   buffers.closeAll();
   setComments([]);
@@ -482,11 +534,40 @@ export const refreshIndex = coalesced(() =>
     const index = await api.projectIndex();
     const before = store().index;
     store().set({ index });
+    // A file the document reads now, or no longer does, is drawn from another PDF.
+    const apart = JSON.stringify(before.apart) !== JSON.stringify(index.apart);
+    if (apart) buffers.newPdf();
+    const own = await refreshMacros();
     // Visual mode names references from the index, so it is redrawn when they changed.
     const changed = (pick: (i: typeof index) => unknown) => JSON.stringify(pick(before)) !== JSON.stringify(pick(index));
-    if (changed((i) => i.citations) || changed((i) => i.citeKeys) || changed((i) => i.labels) || changed((i) => i.labelNumbers)) buffers.redrawVisual();
+    if (changed((i) => i.citations) || changed((i) => i.citeKeys) || changed((i) => i.labels) || changed((i) => i.labelNumbers) || own) buffers.redrawVisual();
   }),
 );
+
+/**
+ * Read the commands of the document's own again, from the settings of its main file and the
+ * project's files those take in, for formulas to be drawn with. Whether they changed.
+ */
+async function refreshMacros(): Promise<boolean> {
+  const main = store().info?.mainFile;
+  if (!main) return setMacros({});
+  const read = async (path: string) => buffers.text(path) ?? (await api.fileRead(path).catch(() => null))?.text ?? "";
+  const files = new Map(projectFiles().map((p) => [p.toLowerCase(), p]));
+  const base = main.includes("/") ? main.slice(0, main.lastIndexOf("/") + 1) : "";
+  const done = new Set([main]);
+  const collect = async (path: string, depth: number): Promise<Record<string, string>> => {
+    const text = await read(path);
+    const taken: Record<string, string> = {};
+    for (const name of depth < 3 ? settingsFiles(text) : []) {
+      const found = files.get((resolveFrom(base, name) ?? "").toLowerCase());
+      if (!found || done.has(found)) continue;
+      done.add(found);
+      Object.assign(taken, await collect(found, depth + 1));
+    }
+    return { ...taken, ...ownMacros(text) };
+  };
+  return setMacros(await collect(main, 0));
+}
 
 
 /** Count bundles waiting for review, for the History badge. Counting must not start a review. */
@@ -499,50 +580,156 @@ export async function refreshPending() {
 
 // ---------- files ----------
 
-export async function openFile(path: string, line?: number, quiet = false) {
+/** The files that are shown as pictures rather than opened as text. */
+const SHOWN = /\.(?:pdf|png|jpe?g|gif|webp)$/i;
+
+export async function openFile(path: string, line?: number, quiet = false, show = true) {
   await guard(async () => {
     const s = store();
+    if (!quiet && SHOWN.test(path)) return s.set({ picture: path, dialog: "picture" });
     if (!buffers.has(path)) {
       const content = await api.fileRead(path);
       if (content.text === null) {
-        if (!quiet) s.notify(`${path} is not a text file, so it cannot be edited here`);
+        if (!quiet) s.notify(`${path} is neither text nor a picture, so it cannot be shown here`);
         return;
       }
       buffers.open(path, content.text);
       s.set({ tabs: [...store().tabs, { path, dirty: false }] });
     }
+    if (!show) return;
     store().set({ active: path, view: "editor" });
     if (line) requestAnimationFrame(() => buffers.goToLine(line));
-    persistUi();
+    void persistUi();
   });
 }
 
+/** Show the open file `by` tabs to the right of the one on screen, or to the left, going round. */
+export function stepTab(by: number) {
+  const { tabs, active } = store();
+  if (tabs.length < 2) return;
+  const at = tabs.findIndex((t) => t.path === active);
+  store().set({ active: tabs[(at + by + tabs.length) % tabs.length].path });
+  void persistUi();
+}
+
 export async function closeTab(path: string) {
-  const s = store();
-  const tab = s.tabs.find((t) => t.path === path);
-  if (tab?.dirty && !(await confirm("Close without saving?", `${path} has changes that are not saved.`, "Close anyway", true))) {
-    return;
+  if (store().tabs.find((t) => t.path === path)?.dirty) {
+    // Not saved by itself behind the question, or "Don't save" would come too late.
+    closing.add(path);
+    try {
+      const keep = await choose("Save the changes?", `${path} has changes that are not saved.`, "Save", "Don’t save");
+      if (keep === null || (keep && !(await save(path)))) return autosaveSoon();
+    } finally {
+      closing.delete(path);
+    }
   }
+  const s = store();
+  const at = s.tabs.findIndex((t) => t.path === path);
+  if (at < 0) return;
   buffers.close(path);
+  changedElsewhere.delete(path);
   const tabs = s.tabs.filter((t) => t.path !== path);
-  store().set({ tabs, active: s.active === path ? (tabs[tabs.length - 1]?.path ?? null) : s.active });
-  persistUi();
+  // The one that takes its place in the row, as in a browser.
+  store().set({ tabs, active: s.active === path ? ((tabs[at] ?? tabs[at - 1])?.path ?? null) : s.active });
+  void persistUi();
 }
 
 /** When a version of the work while writing was last asked for. */
 let lastKeptAsked = 0;
 
-export async function save(path: string | null = store().active): Promise<boolean> {
+/** Files another program has changed while they have changes of their own here: saved only when the user says so. */
+const changedElsewhere = new Set<string>();
+/** Files the user is being asked about before they are closed. */
+const closing = new Set<string>();
+/** How long after the last change a file is saved by itself. */
+const AUTOSAVE_AFTER = 2000;
+let autosaveTimer = 0;
+
+/** Save what has changed once typing has paused, when the user has that on. */
+export function autosaveSoon() {
+  window.clearTimeout(autosaveTimer);
+  if (store().settings?.autosave) autosaveTimer = window.setTimeout(() => void autosave(), AUTOSAVE_AFTER);
+}
+
+async function autosave() {
+  const s = store();
+  if (!s.root || !s.settings?.autosave) return;
+  // The compiler has the files open; they are saved once it is done.
+  if (s.compiling) return autosaveSoon();
+  for (const { path } of s.tabs.filter((t) => t.dirty)) {
+    if (closing.has(path) || changedElsewhere.has(path)) continue;
+    if (!(await save(path, true))) return;
+  }
+}
+
+/** The save under way, which the next waits for: two at once could leave the older text on disk. */
+let saving: Promise<unknown> = Promise.resolve();
+
+/**
+ * Save a file, once any save under way has ended. What another program has put there since is
+ * never written over without asking; a save that happens by itself, `quietly`, leaves it and
+ * says so once. False when it could not be saved, or the user said not now.
+ */
+export function save(path: string | null = store().active, quietly = false): Promise<boolean> {
+  const mine = saving.then(() => saveNow(path, quietly));
+  saving = mine.catch(() => {});
+  return mine;
+}
+
+/** Put a file on disk, or find out why not: whether what is on disk is now what the editor has. */
+async function writeOut(path: string, text: string, quietly: boolean): Promise<"written" | "theirs" | "not"> {
+  const root = store().root ?? "";
+  if (await api.fileSave(root, path, text, buffers.savedText(path) ?? "")) return "written";
+  // Taken away, or not text any more: there is nothing of another's to lose by writing.
+  const theirs = (await api.fileRead(path).catch(() => null))?.text ?? null;
+  if (theirs !== null && buffers.same(path, theirs)) {
+    buffers.markSaved(path, theirs);
+    return "theirs";
+  }
+  if (quietly) {
+    if (!changedElsewhere.has(path)) {
+      changedElsewhere.add(path);
+      store().notify(`${path} was changed by another program, so your changes to it are not being saved by themselves. Save it (Ctrl+S) to choose which to keep.`, true);
+    }
+    return "not";
+  }
+  if (theirs !== null) {
+    const keep = await choose(
+      "Which version should be kept?",
+      `Another program has changed ${path} since you opened it, and you have changes of your own. Saving yours replaces theirs. Taking theirs replaces yours; Undo (Ctrl+Z) brings yours back.`,
+      "Save mine",
+      "Take theirs",
+    );
+    if (keep === null || store().root !== root) return "not";
+    if (!keep) {
+      buffers.replace(path, theirs);
+      return "theirs";
+    }
+  }
+  await api.fileWrite(path, text);
+  return "written";
+}
+
+async function saveNow(path: string | null, quietly: boolean): Promise<boolean> {
   if (!path) return true;
   const text = buffers.text(path);
   if (text === undefined) return true;
+  const root = store().root;
   const done = await guard(async () => {
-    await api.fileWrite(path, text);
-    buffers.markSaved(path, text);
+    const wrote = await writeOut(path, text, quietly);
+    // One left alone by itself is no reason to leave the others.
+    if (wrote === "not") return quietly;
+    changedElsewhere.delete(path);
+    // Another project was opened, or the file closed, while it was being written.
+    if (store().root !== root || !buffers.has(path)) return true;
+    if (wrote === "written") buffers.markSaved(path, text);
     // A file the last compile did not read from the editor, saved now, may differ from what it read.
     if (!compiledTexts.has(path)) compiledTexts.set(path, null);
     const s = store();
-    s.set({ tabs: s.tabs.map((t) => (t.path === path ? { ...t, dirty: false } : t)) });
+    // What was typed while it was being written is not saved yet.
+    const dirty = buffers.unsaved(path);
+    s.set({ tabs: s.tabs.map((t) => (t.path === path ? { ...t, dirty } : t)) });
+    if (dirty) autosaveSoon();
     // Comments remember the words they are on; record where the edits have taken them.
     const known = new Map(s.comments.map((c) => [c.id, c]));
     const moved = buffers.commentAnchors(path).filter((a) => {
@@ -573,7 +760,8 @@ export async function saveAll(): Promise<boolean> {
 }
 
 export async function saveAndMaybeCompile() {
-  if ((await save()) && store().settings?.compileOnSave) await compile();
+  // Saving goes on where the writing is: an error elsewhere is told, not gone to.
+  if ((await save()) && store().settings?.compileOnSave) await compile({ follow: false });
 }
 
 export async function newEntry(isDir: boolean, parent = "") {
@@ -586,10 +774,27 @@ export async function newEntry(isDir: boolean, parent = "") {
   });
 }
 
+const folderOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
+/** Give a file or folder another name, where it is. */
 export async function renameEntry(path: string) {
-  const to = await prompt("Rename or move", path, "Rename", "Give the new path, relative to the project.");
-  if (!to?.trim() || to.trim() === path) return;
-  const target = to.trim();
+  const to = (await prompt("Rename", nameOf(path), "Rename", folderOf(path) ? `It stays in ${folderOf(path)}.` : undefined))?.trim();
+  if (!to || to === nameOf(path)) return;
+  if (/[\\/]/.test(to)) return store().notify("A name has no slashes in it. To put it in another folder, use Move to….", true);
+  await relocateEntry(path, [folderOf(path), to].filter(Boolean).join("/"));
+}
+
+/** Put a file or folder into another folder of the project. */
+export async function moveEntry(path: string) {
+  const folders = (nodes: TreeNode[]): string[] => nodes.flatMap((n) => (n.isDir && n.path !== path ? [n.path, ...folders(n.children)] : []));
+  const choices = ["", ...folders(store().tree)].map((value) => ({ value, label: value || "The project’s own folder" }));
+  const to = await pick(`Move ${nameOf(path)}`, "Choose the folder it goes to. New folder… in the File menu makes another.", choices, folderOf(path), "Move");
+  if (to === null || to === folderOf(path)) return;
+  await relocateEntry(path, [to, nameOf(path)].filter(Boolean).join("/"));
+}
+
+async function relocateEntry(path: string, target: string) {
   if (!(await saveAll())) return;
   await guard(async () => {
     const tree = await api.fileRename(path, target);
@@ -597,6 +802,8 @@ export async function renameEntry(path: string) {
     // Open tabs follow the file, including files inside a renamed folder.
     const moved = (p: string) => (p === path ? target : p.startsWith(`${path}/`) ? target + p.slice(path.length) : p);
     for (const tab of s.tabs) if (moved(tab.path) !== tab.path) buffers.rename(tab.path, moved(tab.path));
+    // A PDF of a file on its own is kept under the file's name of then.
+    if (s.alone && moved(s.alone) !== s.alone) showDocument();
     s.set({
       tree,
       tabs: s.tabs.map((t) => ({ ...t, path: moved(t.path) })),
@@ -606,7 +813,8 @@ export async function renameEntry(path: string) {
       store().set({ info: await api.projectSetMain(moved(s.info.mainFile)) });
     }
     await refreshComments();
-    persistUi();
+    void refreshIndex();
+    void persistUi();
   });
 }
 
@@ -619,18 +827,28 @@ export async function deleteEntry(path: string) {
     s.tabs.filter((t) => gone(t.path)).forEach((t) => buffers.close(t.path));
     const tabs = s.tabs.filter((t) => !gone(t.path));
     s.set({ tree, tabs, active: s.active && gone(s.active) ? (tabs[0]?.path ?? null) : s.active });
-    persistUi();
+    if (s.alone && gone(s.alone)) showDocument();
+    void persistUi();
   });
 }
 
-export async function addFilesFromDisk() {
-  const picked = await openDialog({ multiple: true, title: "Add files to the project" });
+export async function addFilesFromDisk(folder = "") {
+  const picked = await openDialog({ multiple: true, title: folder ? `Add files to ${folder}` : "Add files to the project" });
   const sources = Array.isArray(picked) ? picked : picked ? [picked] : [];
-  if (sources.length) await guard(async () => store().set({ tree: await api.fileImport(sources, "") }));
+  if (sources.length) await guard(async () => store().set({ tree: await api.fileImport(sources, folder) }));
+}
+
+/** Open or shut a folder of the file tree. */
+export function toggleFolder(path: string) {
+  const { closedFolders } = store();
+  store().set({ closedFolders: closedFolders.includes(path) ? closedFolders.filter((p) => p !== path) : [...closedFolders, path] });
+  void persistUi();
 }
 
 export async function setMainFile(path: string) {
   await guard(async () => store().set({ info: await api.projectSetMain(path) }));
+  // Which files the document reads goes by it.
+  void refreshIndex();
 }
 
 /** Files changed outside the app: reload clean buffers, leave edited ones alone. */
@@ -642,9 +860,16 @@ export async function filesChangedOnDisk(paths: string[]) {
   const s = store();
   for (const tab of s.tabs.filter((t) => paths.includes(t.path))) {
     const content = await api.fileRead(tab.path).catch(() => null);
-    if (!content || content.text === null || content.text === buffers.text(tab.path)) continue;
-    if (!tab.dirty) buffers.replace(tab.path, content.text);
-    else s.notify(`${tab.path} changed on disk. Your unsaved edits were kept; saving will overwrite the file.`);
+    if (!content || content.text === null) continue;
+    // Asked again: it may have been edited while the file was read. The same text in both is no change.
+    if (!buffers.unsaved(tab.path) || buffers.same(tab.path, content.text)) {
+      buffers.replace(tab.path, content.text);
+      changedElsewhere.delete(tab.path);
+    }
+    else if (content.text !== buffers.savedText(tab.path)) {
+      changedElsewhere.add(tab.path);
+      s.notify(`${tab.path} changed on disk. Your unsaved edits were kept. When you save, Emquad asks which to keep.`);
+    }
   }
 }
 
@@ -661,6 +886,7 @@ export async function reloadOpenFiles() {
       s.set({ tabs, active: s.active === tab.path ? (tabs[0]?.path ?? null) : s.active });
     }
   }
+  changedElsewhere.clear();
   const s = store();
   s.set({ tabs: s.tabs.map((t) => ({ ...t, dirty: false })) });
   void refreshIndex();
@@ -673,7 +899,28 @@ let lastCompile: Promise<void> = Promise.resolve();
 /** Each file's text as the last compile that succeeded read it; null for one saved since without a compile. */
 const compiledTexts = new Map<string, string | null>();
 
-export async function compile() {
+/** What the last compile of the document gave, while the PDF pane shows a file's own. */
+let documentBuild: BuildOutput | null = null;
+
+/** The file a compile is of now: the one on screen when the document does not read it, else null for the document. */
+export function compileTarget(): string | null {
+  const { active, index } = store();
+  return active && index.apart.includes(active) ? active : null;
+}
+
+/** Show the document's PDF again, after that of a file compiled on its own. */
+export function showDocument() {
+  const s = store();
+  if (s.alone === null) return;
+  s.set({ alone: null, build: documentBuild, pdfVersion: s.pdfVersion + 1, highlight: null });
+  buffers.setDiagnostics(documentBuild?.diagnostics ?? [], helpFor, (fix) => void applyFix(fix));
+}
+
+/**
+ * Compile the document, or the file on screen on its own when the document does not read it, or
+ * the file `alone`. `follow` goes to the first error.
+ */
+export async function compile({ follow = true, alone = compileTarget() }: { follow?: boolean; alone?: string | null } = {}) {
   // One at a time, the newest asked for winning: a compile running is stopped, and waited for,
   // since on Windows the files it has open cannot be saved over until it has ended, and any
   // asked for in between gives way to this one.
@@ -685,13 +932,13 @@ export async function compile() {
   await before;
   try {
     if (lastCompile !== mine) return;
-    await compileNow(() => lastCompile === mine);
+    await compileNow(() => lastCompile === mine, follow, alone);
   } finally {
     done();
   }
 }
 
-async function compileNow(newest: () => boolean) {
+async function compileNow(newest: () => boolean, follow: boolean, alone: string | null) {
   if (!(await saveAll())) {
     // A compile this one stopped left the status saying so; nothing compiles now.
     if (newest()) store().set({ compiling: false });
@@ -700,10 +947,11 @@ async function compileNow(newest: () => boolean) {
   store().set({ compiling: true, log: [] });
   // What each open file says as this compile reads it, to tell later whether its pages still fit it.
   const read = new Map(store().tabs.map((t) => [t.path, buffers.text(t.path) ?? ""]));
-  const out = await guard(() => api.compileRun());
+  const out = await guard(() => api.compileRun(alone));
   if (newest()) store().set({ compiling: false });
   if (!out || out.cancelled) return;
-  if (out.ok) {
+  if (alone === null) documentBuild = out;
+  if (out.ok && alone === null) {
     compiledTexts.clear();
     for (const [path, text] of read) compiledTexts.set(path, text);
   }
@@ -714,13 +962,23 @@ async function compileNow(newest: () => boolean) {
   }
   buffers.setDiagnostics(out.diagnostics, helpFor, (fix) => void applyFix(fix));
   const s = store();
-  s.set({ build: out, pdfVersion: out.hasPdf ? s.pdfVersion + 1 : s.pdfVersion });
+  // The pane is of what was compiled, with a PDF or without: its errors and warnings are.
+  const switched = s.alone !== alone;
+  s.set({ build: out, alone: switched ? alone : s.alone, pdfVersion: out.hasPdf || switched ? s.pdfVersion + 1 : s.pdfVersion, ...(switched ? { highlight: null } : {}) });
   // References are numbered by the compile, so visual mode can show their numbers now, and the page view where the pages break.
   if (out.hasPdf) buffers.newPdf();
   void refreshIndex();
   void refreshPages();
-  const first = out.diagnostics.find((d) => d.severity === "error");
-  if (first && first.line > 0) await openFile(first.file, first.line, true);
+  const first = out.diagnostics.find((d) => d.severity === "error" && d.line > 0);
+  if (!first) return;
+  if (follow) return openFile(first.file, first.line, true);
+  // Saving while writing: the error is marked where it is, and going to it is the user's to say.
+  if (first.file !== store().active) {
+    store().notify(`There is an error in ${first.file}, line ${first.line}: ${helpFor(first)?.text ?? first.message}`, true, {
+      label: "Go to it",
+      run: () => void openFile(first.file, first.line, true),
+    });
+  }
 }
 
 /** Whether the document loads a package, as its main file's settings say. */
@@ -837,19 +1095,31 @@ export async function applyFix(fix: Fix) {
   });
 }
 
+/** Open a link in the PDF, in the browser or the mail program, once the user has seen where it goes. */
+export async function openLink(url: string) {
+  if (await confirm("Open this link?", url, "Open")) await guard(() => api.linkOpen(url));
+}
+
 export async function jumpToPdf() {
   const s = store();
   if (!s.active) return;
   await guard(async () => {
-    const rect = await api.synctexForward(s.active!, s.cursor.line);
+    // A file the document does not read is found in its own PDF.
+    const alone = compileTarget();
+    if (alone && s.alone !== alone && !(await api.synctexForward(alone, s.cursor.line, alone).catch(() => null))) {
+      return s.notify(`The document does not read ${alone}, so it has no place in the PDF.`, false, { label: "Compile it on its own", run: () => void compile({ alone }) });
+    }
+    const rect = await api.synctexForward(s.active!, s.cursor.line, alone);
     if (!rect) return s.notify("That line has no matching place in the PDF");
+    if (alone === null) showDocument();
+    else if (s.alone !== alone) s.set({ alone, pdfVersion: s.pdfVersion + 1 });
     store().set({ highlight: { ...rect, nonce: Date.now() }, layout: s.layout === "editor" ? "split" : s.layout });
   });
 }
 
 export async function jumpToSource(page: number, x: number, y: number) {
   await guard(async () => {
-    const pos = await api.synctexInverse(page, x, y);
+    const pos = await api.synctexInverse(page, x, y, store().alone);
     if (!pos) return store().notify("Nothing in the source matches that place");
     const s = store();
     if (s.layout === "pdf") s.set({ layout: "split" });
@@ -998,7 +1268,8 @@ export async function openWordFile() {
  */
 async function freshPdf(): Promise<boolean> {
   const before = store().pdfVersion;
-  await compile();
+  // The document, whatever file is on screen: the notes go on its PDF.
+  await compile({ alone: null });
   const build = store().build;
   const fresh = store().pdfVersion > before && !!build?.hasPdf && !build.diagnostics.some((d) => d.severity === "error");
   if (!fresh) store().notify("The document has to compile without errors before a PDF with notes can be made from it.", true);
@@ -1258,13 +1529,63 @@ const blockPictures = new Map<string, Promise<string | null>>();
 let blockPdf: { version: number; task: Promise<Awaited<ReturnType<typeof openPdf>>> } | null = null;
 
 /**
+ * A block of LaTeX, `source` beginning on line `line` of the file on screen, as it prints: from
+ * the last compile's PDF, or for a file the document does not read, from the picture there is of
+ * that file.
+ */
+export async function blockPicture(source: string, line: number): Promise<BlockPicture> {
+  const alone = compileTarget();
+  if (alone) return drawingOf(alone, source, line);
+  const url = await printedBlock(source, line);
+  return { url, note: url ? "As it printed in the last compile." : "Drawn as it prints after the next compile." };
+}
+
+/** The same, for the file `path`, which the document does not read. */
+async function drawingOf(path: string, source: string, line: number): Promise<BlockPicture> {
+  const action = { label: "Compile this file", run: () => void compile({ alone: path }) };
+  const found = await api.drawingFind(path).catch(() => null);
+  if (!found) return { url: null, note: "The document does not read this file, so compiling the document does not draw it.", action };
+  const text = buffers.text(path) ?? "";
+  const changed = found.outdated || buffers.unsaved(path);
+  const name = /^\\begin\{[^}]*\}/.exec(source)?.[0] ?? source;
+  let url: string | null = null;
+  if (withoutComments(text).split(name).length === 2) {
+    // The only drawing in the file: the whole of its picture.
+    url = (await (found.file ? pictureUrl(found.file, 1, true) : api.pdfRead(path).then((bytes) => pdfUrl(new Uint8Array(bytes), 1, true))).catch(() => null))?.url ?? null;
+  } else if (!found.file && !changed) {
+    const rect = await api.synctexBlock(path, line, line + source.split("\n").length - 1, path).catch(() => null);
+    if (rect) {
+      const task = await openPdf(new Uint8Array(await api.pdfRead(path)));
+      url = await cropped(await task.promise, rect).catch(() => null);
+      void task.destroy();
+    }
+  }
+  if (!url) return { url, note: found.file ? `${found.file} shows this file whole. Compile the file to see each drawing in its place.` : "This drawing has changed since the file was last compiled.", action };
+  const from = found.file ? `From ${found.file}` : "As it printed when this file was last compiled";
+  return changed ? { url, note: `${from}. The file has changed since.`, action } : { url, note: `${from}.` };
+}
+
+/** A place on a page of a PDF as a picture's address, with a little room around it. */
+async function cropped(doc: PDFDocumentProxy, rect: PdfRect): Promise<string> {
+  const page = await doc.getPage(rect.page);
+  const scale = 2;
+  const pad = 4;
+  const viewport = page.getViewport({ scale });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil((rect.width + 2 * pad) * scale);
+  canvas.height = Math.ceil((rect.height + 2 * pad) * scale);
+  await page.render({ canvas, viewport, transform: [1, 0, 0, 1, -(rect.x - pad) * scale, -(rect.y - pad) * scale] }).promise;
+  return canvas.toDataURL("image/png");
+}
+
+/**
  * A block of LaTeX, `source` beginning on line `line` of the file on screen, as it prints in the
  * last compile's PDF, cropped out of its page where SyncTeX says it was set, as an image's
  * address. SyncTeX speaks of the lines the compile read, so the block is found in the text as it
  * was read. Null before a compile, once the block has changed since, or when the PDF has no
  * place for it.
  */
-export function blockPicture(source: string, line: number): Promise<string | null> {
+function printedBlock(source: string, line: number): Promise<string | null> {
   const path = store().active;
   if (!path) return Promise.resolve(null);
   // A file not compiled in this session is taken to be as the last compile read it while it has no unsaved changes.
@@ -1289,16 +1610,7 @@ export function blockPicture(source: string, line: number): Promise<string | nul
       try {
         const rect = await api.synctexBlock(path, lines.from, lines.to);
         if (!rect) return null;
-        const doc = await (await pdf).promise;
-        const page = await doc.getPage(rect.page);
-        const scale = 2;
-        const pad = 4;
-        const viewport = page.getViewport({ scale });
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.ceil((rect.width + 2 * pad) * scale);
-        canvas.height = Math.ceil((rect.height + 2 * pad) * scale);
-        await page.render({ canvas, viewport, transform: [1, 0, 0, 1, -(rect.x - pad) * scale, -(rect.y - pad) * scale] }).promise;
-        return canvas.toDataURL("image/png");
+        return await cropped(await (await pdf).promise, rect);
       } catch {
         return null;
       }

@@ -15,6 +15,10 @@ export interface Ask {
   message?: string;
   /** Present for text prompts: the initial value. */
   value?: string;
+  /** Present for a choice from a list, in place of typing: each with what it is called. */
+  choices?: { value: string; label: string }[];
+  /** Another way to say yes, answered as "other". */
+  otherLabel?: string;
   confirmLabel: string;
   danger?: boolean;
   resolve: (answer: string | null) => void;
@@ -73,7 +77,10 @@ export interface State {
   /** Some text is selected in the editor. */
   selecting: boolean;
   compiling: boolean;
+  /** What the last compile gave of what the PDF pane shows. */
   build: BuildOutput | null;
+  /** The file whose own PDF, from compiling it on its own, the PDF pane shows; null for the document's. */
+  alone: string | null;
   log: string[];
   /** Bumped whenever there is a new PDF to show. */
   pdfVersion: number;
@@ -82,11 +89,21 @@ export interface State {
   pendingReviews: number;
   /** Bundle to select when History opens. */
   focusBundle: string | null;
-  dialog: null | "export" | "logs" | "settings" | "newProject" | "shortcuts" | "setup" | "cite" | "reference" | "citationStyle" | "equation" | "crossReference" | "link" | "packages" | "myCommands";
+  dialog: null | "export" | "logs" | "settings" | "newProject" | "shortcuts" | "setup" | "cite" | "reference" | "citationStyle" | "equation" | "crossReference" | "link" | "packages" | "myCommands" | "picture";
+  /** The picture or PDF of the project the picture dialog shows. */
+  picture: string | null;
+  /** Folders shut in the file tree. */
+  closedFolders: string[];
   ask: Ask | null;
-  toast: { text: string; error: boolean } | null;
+  toast: { text: string; error: boolean; action?: ToastAction } | null;
   set: (patch: Partial<State>) => void;
-  notify: (text: string, error?: boolean) => void;
+  notify: (text: string, error?: boolean, action?: ToastAction) => void;
+}
+
+/** Something the user can do about what a message says. */
+export interface ToastAction {
+  label: string;
+  run: () => void;
 }
 
 export const useStore = create<State>((set) => ({
@@ -112,23 +129,26 @@ export const useStore = create<State>((set) => ({
   root: null,
   info: null,
   tree: [],
-  index: { labels: [], labelPlaces: [], citeKeys: [], citations: [], stylePackages: {}, labelNumbers: {}, documentClass: "" },
+  index: { labels: [], labelPlaces: [], citeKeys: [], citations: [], stylePackages: {}, labelNumbers: {}, documentClass: "", apart: [] },
   tabs: [],
   active: null,
   cursor: { line: 1, column: 1 },
   selecting: false,
   compiling: false,
   build: null,
+  alone: null,
   log: [],
   pdfVersion: 0,
   highlight: null,
   pendingReviews: 0,
   focusBundle: null,
   dialog: null,
+  picture: null,
+  closedFolders: [],
   ask: null,
   toast: null,
   set: (patch) => set(patch),
-  notify: (text, error = false) => set({ toast: { text, error } }),
+  notify: (text, error = false, action) => set({ toast: { text, error, action } }),
 }));
 
 export const store = () => useStore.getState();
@@ -136,14 +156,31 @@ export const store = () => useStore.getState();
 /** Ask for a line of text. Resolves to null when cancelled. */
 export function prompt(title: string, value = "", confirmLabel = "OK", message?: string) {
   return new Promise<string | null>((resolve) =>
-    store().set({ ask: { title, value, confirmLabel, message, resolve } }),
+    putAsk({ title, value, confirmLabel, message, resolve }),
   );
+}
+
+/** Show a question. One still open is answered as cancelled, so that nothing waits for it for ever. */
+function putAsk(ask: Ask) {
+  store().ask?.resolve(null);
+  store().set({ ask });
+}
+
+/** Ask for one of `choices`. Resolves to null when cancelled. */
+export function pick(title: string, message: string, choices: { value: string; label: string }[], value: string, confirmLabel: string) {
+  return new Promise<string | null>((resolve) => putAsk({ title, message, choices, value, confirmLabel, resolve }));
+}
+
+/** Ask a question with two ways to go on: true for `yes`, false for `no`, null when cancelled. */
+export async function choose(title: string, message: string, yes: string, no: string): Promise<boolean | null> {
+  const answer = await new Promise<string | null>((resolve) => putAsk({ title, message, confirmLabel: yes, otherLabel: no, resolve }));
+  return answer === null ? null : answer !== "other";
 }
 
 /** Ask a yes/no question. */
 export async function confirm(title: string, message: string, confirmLabel: string, danger = false) {
   const answer = await new Promise<string | null>((resolve) =>
-    store().set({ ask: { title, message, confirmLabel, danger, resolve } }),
+    putAsk({ title, message, confirmLabel, danger, resolve }),
   );
   return answer !== null;
 }

@@ -18,6 +18,8 @@ pub struct Settings {
     pub display_name: String,
     pub recent: Vec<Recent>,
     pub compile_on_save: bool,
+    /// Edits are saved by themselves a moment after typing pauses.
+    pub autosave: bool,
     pub editor_font_size: u32,
     /// "fieldwork", "glass" or "onyx".
     pub theme: String,
@@ -44,6 +46,7 @@ impl Default for Settings {
             display_name: String::new(),
             recent: Vec::new(),
             compile_on_save: true,
+            autosave: true,
             editor_font_size: 13,
             theme: "fieldwork".into(),
             spellcheck: "en-US".into(),

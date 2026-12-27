@@ -14,11 +14,10 @@ import {
   findClusterBreak,
 } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType, keymap } from "@codemirror/view";
-import { openPdf } from "../../shared/pdf";
-import { api } from "../../ipc/api";
+import { pictureUrl } from "../../shared/picture";
 import type { ProjectIndex } from "../../ipc/bindings/ProjectIndex";
 import { store } from "../../state/store";
-import { renderInline, typeset } from "./inlineTex";
+import { drawnWith, renderInline, typeset } from "./inlineTex";
 import { EditableTable } from "./tableEditor";
 import { parseTable } from "./tableModel";
 import { type Piece, type Range, type Row, describeCitation, visualPieces } from "./visualModel";
@@ -46,8 +45,10 @@ class MathWidget extends WidgetType {
   ) {
     super();
   }
+  /** The commands of the document's own it was drawn with. */
+  readonly with = drawnWith();
   eq(other: MathWidget) {
-    return other.tex === this.tex && other.display === this.display;
+    return other.tex === this.tex && other.display === this.display && other.with === this.with;
   }
   toDOM() {
     const el = document.createElement("span");
@@ -93,6 +94,26 @@ class LabelWidget extends WidgetType {
     el.className = this.className;
     el.textContent = this.text;
     if (this.detail) el.title = this.detail;
+    return el;
+  }
+  ignoreEvent() {
+    return false;
+  }
+}
+
+/** A \label, which prints nothing: a small flag, saying what it is when pointed at. */
+class AnchorWidget extends WidgetType {
+  constructor(readonly key: string) {
+    super();
+  }
+  eq(other: AnchorWidget) {
+    return other.key === this.key;
+  }
+  toDOM() {
+    const el = document.createElement("span");
+    el.className = "cm-v-anchor";
+    el.textContent = "\u2691";
+    el.title = `Label ${this.key}: what cross-references to this place use. It is not printed.`;
     return el;
   }
   ignoreEvent() {
@@ -179,8 +200,9 @@ class TableWidget extends WidgetType {
   ) {
     super();
   }
+  readonly with = drawnWith();
   eq(other: TableWidget) {
-    return other.reason === this.reason && JSON.stringify(other.rows) === JSON.stringify(this.rows);
+    return other.with === this.with && other.reason === this.reason && JSON.stringify(other.rows) === JSON.stringify(this.rows);
   }
   toDOM(view: EditorView) {
     const wrap = document.createElement("div");
@@ -217,48 +239,6 @@ class TableWidget extends WidgetType {
 const pictures = new Map<string, Promise<string | null>>();
 let picturesVersion = 0;
 
-function startsWith(bytes: Uint8Array, ...codes: number[]) {
-  return codes.every((code, i) => bytes[i] === code);
-}
-
-async function pictureUrl(path: string): Promise<string | null> {
-  let bytes: Uint8Array;
-  try {
-    bytes = new Uint8Array(await api.projectImage(path));
-  } catch {
-    return null;
-  }
-  if (startsWith(bytes, 0x25, 0x50, 0x44, 0x46)) {
-    // A PDF figure: draw its first page.
-    const task = await openPdf(bytes);
-    try {
-      const doc = await task.promise;
-      const page = await doc.getPage(1);
-      const base = page.getViewport({ scale: 1 });
-      const viewport = page.getViewport({ scale: Math.min(2, 900 / base.width) });
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.ceil(viewport.width);
-      canvas.height = Math.ceil(viewport.height);
-      await page.render({ canvas, viewport }).promise;
-      return canvas.toDataURL("image/png");
-    } catch {
-      return null;
-    } finally {
-      void task.destroy();
-    }
-  }
-  const type = startsWith(bytes, 0x89, 0x50, 0x4e, 0x47)
-    ? "image/png"
-    : startsWith(bytes, 0xff, 0xd8)
-      ? "image/jpeg"
-      : startsWith(bytes, 0x47, 0x49, 0x46)
-        ? "image/gif"
-        : startsWith(bytes, 0x52, 0x49, 0x46, 0x46)
-          ? "image/webp"
-          : null;
-  return type ? URL.createObjectURL(new Blob([bytes.buffer as ArrayBuffer], { type })) : null;
-}
-
 class ImageWidget extends WidgetType {
   constructor(
     readonly path: string,
@@ -275,7 +255,7 @@ class ImageWidget extends WidgetType {
     el.title = this.path;
     el.textContent = this.path;
     let wanted = pictures.get(this.path);
-    if (!wanted) pictures.set(this.path, (wanted = pictureUrl(this.path)));
+    if (!wanted) pictures.set(this.path, (wanted = pictureUrl(this.path).then((found) => found?.url ?? null)));
     void wanted.then((url) => {
       if (!url) return el.classList.add("cm-v-figure-missing");
       const img = document.createElement("img");
@@ -291,13 +271,23 @@ class ImageWidget extends WidgetType {
   }
 }
 
+/** A block of LaTeX as it prints. */
+export interface BlockPicture {
+  /** The picture, as an image's address; null when there is none yet. */
+  url: string | null;
+  /** Where the picture is from, or what would make one. */
+  note: string;
+  /** What the user can do for one, or for a newer one. */
+  action?: { label: string; run: () => void };
+}
+
 /**
- * What draws a block of LaTeX as it prints: the app crops the block, `source` beginning on line
- * `line` of the file on screen, out of the last compile's PDF, as an image's address; null when
- * it cannot.
+ * What draws a block of LaTeX as it prints: the app finds the block, `source` beginning on line
+ * `line` of the file on screen, in the last compile's PDF, or the picture there is of a file the
+ * document does not read.
  */
-let blockPicture: (source: string, line: number) => Promise<string | null> = async () => null;
-export function onBlockPicture(draw: (source: string, line: number) => Promise<string | null>) {
+let blockPicture: (source: string, line: number) => Promise<BlockPicture> = async () => ({ url: null, note: "" });
+export function onBlockPicture(draw: (source: string, line: number) => Promise<BlockPicture>) {
   blockPicture = draw;
 }
 /** Bumped when there is a new PDF, so blocks are drawn from it. */
@@ -344,15 +334,21 @@ class LatexBlockWidget extends WidgetType {
     code.textContent = this.source;
     const note = wrap.appendChild(document.createElement("div"));
     note.className = "cm-v-lb-note";
-    note.textContent = "Drawn as it prints after the next compile.";
-    void blockPicture(this.source, this.line).then((url) => {
+    void blockPicture(this.source, this.line).then(({ url, note: said, action }) => {
+      note.textContent = said;
+      if (action) {
+        const button = note.appendChild(document.createElement("button"));
+        button.type = "button";
+        button.textContent = action.label;
+        button.onclick = action.run;
+      }
+      view.requestMeasure();
       if (!url) return;
       const img = document.createElement("img");
       img.alt = `The ${this.name} as it prints`;
       img.onload = () => view.requestMeasure();
       img.src = url;
       body.replaceChildren(img);
-      note.textContent = "As it printed in the last compile.";
     });
     return wrap;
   }
@@ -463,7 +459,7 @@ const revealed = StateField.define<Range | null>({
 });
 
 /** Pieces that cover source with something else, which the cursor cannot be put inside by hand. */
-const COVERS = new Set<Piece["kind"]>(["hide", "math", "table", "image", "cite", "bullet", "ref", "footnote", "block", "fold", "macro", "latexblock"]);
+const COVERS = new Set<Piece["kind"]>(["hide", "math", "table", "image", "cite", "bullet", "ref", "footnote", "block", "fold", "macro", "char", "latexblock", "anchor"]);
 
 /**
  * What the page view shows as source: what was asked for with Ctrl+/, and anything the cursor has
@@ -532,8 +528,12 @@ function build(state: EditorState): Drawn {
     else if (p.kind === "cite") {
       const { label, detail, unknown } = describeCitation(p.keys, index);
       out.push(Decoration.replace({ widget: new CiteWidget(label, detail, unknown) }).range(p.from, p.to));
+    } else if (p.kind === "char") {
+      out.push(Decoration.replace({ widget: new LabelWidget(p.text, "", "cm-v-char") }).range(p.from, p.to));
     } else if (p.kind === "macro") {
       out.push(Decoration.replace({ widget: new LabelWidget(p.text, "A command of this document's own", "cm-v-macro") }).range(p.from, p.to));
+    } else if (p.kind === "anchor") {
+      out.push(Decoration.replace({ widget: new AnchorWidget(p.key) }).range(p.from, p.to));
     } else if (p.kind === "latexblock") {
       const widget = new LatexBlockWidget(p.name, p.source, state.doc.lineAt(p.from).number, blocksVersion);
       out.push(Decoration.replace({ widget }).range(p.from, p.to));
@@ -737,8 +737,9 @@ function widgetBeside(state: EditorState, at: number, side: -1 | 1): { from: num
   state.field(drawing).deco.between(at, at, (f, t, d) => {
     // A command's text shown as a LaTeX mark is part of a construct, not a drawing of its own.
     if (d.spec.widget && typeof d.spec.group !== "number" && (side < 0 ? t === at && f < at : f === at && t > at)) {
-      // The settings and a table are too much to lose to one key: the key steps past them.
-      const big = d.spec.widget instanceof FoldWidget || d.spec.widget instanceof EditableTable || d.spec.widget instanceof TableWidget || d.spec.widget instanceof LatexBlockWidget;
+      // The settings and a table are too much to lose to one key, and a label is too easily lost
+      // unseen: the key steps past them.
+      const big = d.spec.widget instanceof FoldWidget || d.spec.widget instanceof EditableTable || d.spec.widget instanceof TableWidget || d.spec.widget instanceof LatexBlockWidget || d.spec.widget instanceof AnchorWidget;
       found = { from: f, to: t, whole: !big, bullet: d.spec.widget instanceof BulletWidget };
     }
   });
@@ -787,7 +788,10 @@ function pageDeleteBy(view: EditorView, side: -1 | 1): boolean {
   // What empties a command takes the command with it, rather than leave it empty.
   const before = parts.find((h) => h.to === from);
   const after = before && parts.find((h) => h.from === to && h.group === before.group);
-  if (before && after) [from, to] = [before.from, after.to];
+  if (before && after) {
+    const mine = parts.filter((h) => h.group === before.group);
+    [from, to] = [Math.min(...mine.map((h) => h.from)), Math.max(...mine.map((h) => h.to))];
+  }
   view.dispatch({ changes: { from, to }, selection: { anchor: from }, userEvent: side < 0 ? "delete.backward" : "delete.forward", scrollIntoView: true });
   return true;
 }

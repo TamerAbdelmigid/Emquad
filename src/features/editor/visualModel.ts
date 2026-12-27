@@ -29,8 +29,12 @@ export type Piece =
   | { kind: "block"; from: number; to: number; label: string }
   /** Draw this range, a command of the document's own that takes nothing, as what it prints. */
   | { kind: "macro"; from: number; to: number; text: string }
+  /** Draw this range, a character LaTeX needs a backslash before, as the character. */
+  | { kind: "char"; from: number; to: number; text: string }
   /** Draw this range, an environment the editor cannot draw itself (a TikZ picture, say), as it prints in the PDF. */
   | { kind: "latexblock"; from: number; to: number; name: string; source: string }
+  /** Draw this range, a \label, as a small mark: it prints nothing. */
+  | { kind: "anchor"; from: number; to: number; key: string }
   /** Draw this range, the preamble, folded away as one line. */
   | { kind: "fold"; from: number; to: number; title: string }
   /** Style the whole line that starts at `from`; `env` names the environment it opens, for LaTeX marks. */
@@ -108,9 +112,15 @@ const BLOCKS: Record<string, string> = {
 };
 /**
  * The environments drawn without their \begin and \end lines, as a word processor shows a list or
- * a centred paragraph: lists, alignment, quotations and the abstract.
+ * a centred paragraph: lists, alignment, quotations, the abstract, figures and tables.
  */
-const BLOCKS_HIDDEN = /\\(begin|end)\{(itemize|enumerate|description|center|flushleft|flushright|quote|quotation|abstract)\}/g;
+const BLOCKS_HIDDEN = /\\(begin|end)\{(itemize|enumerate|description|center|flushleft|flushright|quote|quotation|abstract|(?:figure|table)\*?)\}/g;
+const FLOATS = /^(?:figure|table)\*?$/;
+/** Lines of a figure or table that set it and print nothing. */
+const FLOAT_SETTING = /^[ \t]*(?:\\centering|\\(?:small|footnotesize|scriptsize))[ \t]*$/;
+/** Arguments taken as they are written, in which ~ is no space. */
+const AS_WRITTEN = /\\(?:url|path|href|label|input|include|includegraphics|bibliography|addbibresource|lstinline|verb)\b[^}]*$/;
+const VERBATIM = /\\begin\{(verbatim\*?|Verbatim|lstlisting|minted|comment)\}[\s\S]*?\\end\{\1\}/g;
 const LIST_KINDS = new Set(["itemize", "enumerate", "description"]);
 /** How the lines of each environment that is not a list are drawn. */
 const BLOCK_LINES: Record<string, string> = {
@@ -446,6 +456,8 @@ export function visualPieces(text: string, selection: Range[], report?: { touche
       taken.add(from, end);
     } else if ((name === "bibliography" || name === "addbibresource") && from > begin && whole && !touched(from, end)) {
       pieces.push({ kind: "block", from, to: end, label: "Bibliography" });
+    } else if (name === "label" && whole && !touched(from, end)) {
+      pieces.push({ kind: "anchor", from, to: end, key: text.slice(open + 1, end - 1).trim() });
     } else if (CHIPS.has(name) || REFS.has(name) || name === "footnote") {
       pieces.push({ kind: "style", from, to: end, style: "chip" });
     } else if (name === "begin" || name === "end") {
@@ -458,6 +470,17 @@ export function visualPieces(text: string, selection: Range[], report?: { touche
     const label = BLOCKS[m[1]];
     const [from, to] = [m.index, m.index + m[0].length];
     if (label && from > begin && free(from, to) && !touched(from, to)) pieces.push({ kind: "block", from, to, label });
+  }
+
+  // Ties: a ~ prints as a space no line breaks at. And characters such as \%, which print
+  // without their backslash.
+  const verbatim = new Taken();
+  for (const m of text.matchAll(VERBATIM)) verbatim.add(m.index, m.index + m[0].length);
+  for (const m of text.matchAll(/(?<!\\)(?:~|\\[%&_#$])/g)) {
+    const [from, to] = [m.index, m.index + m[0].length];
+    if (from < begin || !free(from, to) || !verbatim.free(from, to) || AS_WRITTEN.test(text.slice(Math.max(lineStart(from), from - 300), from))) continue;
+    if (m[0] === "~") pieces.push({ kind: "style", from, to, style: "tie" });
+    else if (!touched(from, to)) pieces.push({ kind: "char", from, to, text: m[0][1] });
   }
 
   // Lists: each item drawn as its bullet or number, and the lines that only begin and end a list
@@ -486,12 +509,21 @@ export function visualPieces(text: string, selection: Range[], report?: { touche
         const open = lists.pop()!;
         if (open.kind === "enumerate") numberedTo.set(lists.filter((l) => l.kind === "enumerate").length, open.count);
         const begin = open.line;
-        const hidden = Boolean(begin && line);
-        if (begin && line) listLines.push({ kind: "hide", ...begin, group: begin.from }, { kind: "hide", ...line, group: begin.from });
+        const lines: Range[] = [];
+        for (let at = open.inner; at < lineFrom; at = text.indexOf("\n", at) + 1 || lineFrom) lines.push({ from: at, to: (text.indexOf("\n", at) + 1 || lineFrom) - 1 });
+        const float = FLOATS.test(m[2]);
+        const setting = float ? lines.filter((l) => FLOAT_SETTING.test(text.slice(l.from, l.to))) : [];
+        // One with nothing in it to see is shown as it is written, or it would be there unseen.
+        const seen = !float || lines.some((l) => !setting.includes(l) && text.slice(l.from, l.to).trim());
+        const hidden = Boolean(begin && line && seen);
+        if (begin && line && hidden) {
+          const parts = [begin, ...setting.filter((l) => !touched(l.from, l.to)).map((l) => ({ from: l.from, to: l.to + 1 })), line];
+          listLines.push(...parts.map((part): Piece => ({ kind: "hide", ...part, group: begin.from })));
+        }
         // The lines of a centred paragraph, a quotation or the abstract, drawn as they are set.
-        const style = BLOCK_LINES[m[2]];
+        const style = float ? (hidden && setting.some((l) => text.slice(l.from, l.to).includes("\\centering")) ? "align-center" : "") : BLOCK_LINES[m[2]];
         let first = true;
-        for (let at = open.inner; at < lineFrom; at = text.indexOf("\n", at) + 1 || lineFrom) {
+        for (const { from: at } of lines) {
           if (style) pieces.push({ kind: "line", from: at, style: first && m[2] === "abstract" ? "abstract abstract-first" : style });
           // The environment's name, for LaTeX marks to show in the margin where its lines are hidden.
           if (first && hidden) pieces.push({ kind: "line", from: at, style: "env", env: m[2] });

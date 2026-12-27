@@ -1,13 +1,22 @@
-import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
+import type { PDFDocumentProxy, RenderTask, TextLayer } from "pdfjs-dist";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Icon } from "../../design/ui";
-import { openPdf } from "../../shared/pdf";
+import { Icon, Menu } from "../../design/ui";
+import { openPdf, pdfLibrary } from "../../shared/pdf";
 import type { Highlight } from "../../state/store";
 
 interface Props {
   /** Changes whenever there is a new PDF to load. */
   version: number;
   load: () => Promise<ArrayBuffer>;
+  /** What the PDF is of, so that each is found again where it was left. */
+  of: string;
+  /** The file whose own PDF this is; null when it is the document's. */
+  alone: string | null;
+  /** The file that compiling now compiles on its own; null when it compiles the document. */
+  target: string | null;
+  onShowDocument: () => void;
+  /** A link to a web or mail address was clicked. */
+  onLink: (url: string) => void;
   compiling: boolean;
   errors: number;
   warnings: number;
@@ -25,17 +34,29 @@ interface PageSize {
   height: number;
 }
 
-type Zoom = "fit" | number;
+type Zoom = "page" | "width" | number;
+
+/** How far down each PDF was left, as a share of its length, and how large it was: the pane is taken away and put back as the window's layout changes. */
+const places = new Map<string, number>();
+let lastZoom: Zoom = "page";
+/** The last place asked for that was gone to: each is gone to once. */
+let gone = 0;
 
 export function Preview(p: Props) {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [sizes, setSizes] = useState<PageSize[]>([]);
-  const [zoom, setZoom] = useState<Zoom>("fit");
+  const [zoom, setZoom] = useState<Zoom>(lastZoom);
   const [box, setBox] = useState({ width: 0, height: 0 });
   const [current, setCurrent] = useState(1);
   const stage = useRef<HTMLDivElement>(null);
-  const keepScroll = useRef(0);
-  const { load, version } = p;
+  /** What the pages on screen are of. */
+  const shown = useRef("");
+  /** The place in a page to keep under the same point of the pane while the size changes. */
+  const anchor = useRef<{ page: number; share: number; across: number; x: number; y: number } | null>(null);
+  /** Where a link was followed from, to go back to. */
+  const [back, setBack] = useState<{ page: number; top: number } | null>(null);
+  const { load, version, of } = p;
+  useEffect(() => void (lastZoom = zoom), [zoom]);
 
   // Load from bytes, never from a file URL, so the compiler can rewrite the PDF on disk.
   useEffect(() => {
@@ -50,8 +71,8 @@ export function Preview(p: Props) {
           return { width: view.width, height: view.height };
         });
         if (stale) return void next.loadingTask.destroy();
-        const el = stage.current;
-        keepScroll.current = el && el.scrollHeight > 0 ? el.scrollTop / el.scrollHeight : 0;
+        if (shown.current !== of) setBack(null);
+        shown.current = of;
         setSizes(dims);
         setDoc((previous) => {
           void previous?.loadingTask.destroy();
@@ -59,12 +80,21 @@ export function Preview(p: Props) {
         });
       })
       .catch(() => {
-        // No PDF yet: the empty state below explains what to do.
+        // No PDF yet: the empty state below explains what to do. One of something else goes away,
+        // or it would pass for this one's.
+        if (stale || shown.current === of) return;
+        shown.current = of;
+        setBack(null);
+        setSizes([]);
+        setDoc((previous) => {
+          void previous?.loadingTask.destroy();
+          return null;
+        });
       });
     return () => {
       stale = true;
     };
-  }, [load, version]);
+  }, [load, version, of]);
 
   useEffect(() => {
     const el = stage.current;
@@ -89,20 +119,73 @@ export function Preview(p: Props) {
   }, []);
 
   const first = sizes[0];
+  const fitWidth = first ? (box.width - 40) / first.width : 1;
   const fit = first ? Math.min((box.width - 56) / first.width, (box.height - 40) / first.height) : 1;
-  const scale = Math.max(0.2, zoom === "fit" ? fit : zoom);
+  const scale = Math.max(0.2, zoom === "page" ? fit : zoom === "width" ? fitWidth : zoom);
 
   // Put the reader back where they were after a recompile swaps the document.
   useLayoutEffect(() => {
     const el = stage.current;
-    if (el) el.scrollTop = keepScroll.current * el.scrollHeight;
+    if (el) el.scrollTop = (places.get(shown.current) ?? 0) * el.scrollHeight;
   }, [doc]);
 
+  /** The place in the document at a point of the window. */
+  const placeAt = useCallback((x: number, y: number) => {
+    const pages = Array.from(stage.current?.querySelectorAll<HTMLElement>("[data-page]") ?? []);
+    const at = pages.find((pg) => pg.getBoundingClientRect().bottom >= y) ?? pages[pages.length - 1];
+    if (!at) return null;
+    const r = at.getBoundingClientRect();
+    return { page: Number(at.dataset.page), share: (y - r.top) / r.height, across: (x - r.left) / r.width, x, y };
+  }, []);
+  /** Where the middle of the pane is in the document, taken before the size changes. */
+  const middle = useRef<ReturnType<typeof placeAt>>(null);
+
+  // A page made larger or smaller stays where it was: at the pointer, or in the middle.
+  const sized = useRef(doc);
+  useLayoutEffect(() => {
+    const el = stage.current;
+    const keep = anchor.current ?? middle.current;
+    anchor.current = null;
+    // Another PDF is where it was left, put there above.
+    if (sized.current !== doc) return void (sized.current = doc);
+    const page = keep && el?.querySelector<HTMLElement>(`[data-page="${keep.page}"]`);
+    if (!el || !page || !keep) return;
+    const r = page.getBoundingClientRect();
+    el.scrollTop += r.top + keep.share * r.height - keep.y;
+    el.scrollLeft += r.left + keep.across * r.width - keep.x;
+  }, [scale, doc]);
+
+  // Ctrl and the wheel make it larger or smaller about the pointer, as in a browser.
+  const scaleNow = useRef(scale);
+  useEffect(() => void (scaleNow.current = scale), [scale]);
+  useEffect(() => {
+    const el = stage.current;
+    if (!el) return;
+    const wheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const next = Math.min(4, Math.max(0.3, scaleNow.current * Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) / 400)));
+      if (Math.abs(next - scaleNow.current) < 0.001) return;
+      anchor.current = placeAt(e.clientX, e.clientY);
+      scaleNow.current = next;
+      setZoom(next);
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => el.removeEventListener("wheel", wheel);
+  }, [placeAt]);
+
+  // Each place asked for is gone to when the PDF it is in is the one on screen.
   useEffect(() => {
     const h = p.highlight;
-    const el = stage.current?.querySelector<HTMLElement>(`[data-page="${h?.page}"]`);
-    if (h && el) el.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [p.highlight]);
+    if (!h || h.nonce === gone || shown.current !== of) return;
+    const el = stage.current?.querySelector<HTMLElement>(`[data-page="${h.page}"]`);
+    const pane = stage.current;
+    if (!el || !pane) return;
+    gone = h.nonce;
+    const r = el.getBoundingClientRect();
+    const line = r.top - pane.getBoundingClientRect().top + (h.y + h.height / 2) * scaleNow.current;
+    pane.scrollTo({ top: pane.scrollTop + line - pane.clientHeight / 2, behavior: "smooth" });
+  }, [p.highlight, doc, of]);
 
   const step = (by: number) => setZoom(Math.round(Math.min(4, Math.max(0.3, scale + by)) * 10) / 10);
   const goTo = (n: number) =>
@@ -111,35 +194,67 @@ export function Preview(p: Props) {
   const onScroll = useCallback(() => {
     const el = stage.current;
     if (!el) return;
-    const middle = el.scrollTop + el.clientHeight / 2;
-    const pages = Array.from(el.querySelectorAll<HTMLElement>("[data-page]"));
-    const at = pages.find((pg) => pg.offsetTop + pg.offsetHeight >= middle);
-    if (at) setCurrent(Number(at.dataset.page));
-  }, []);
+    if (el.scrollHeight > 0) places.set(shown.current, el.scrollTop / el.scrollHeight);
+    const r = el.getBoundingClientRect();
+    middle.current = placeAt(r.left + el.clientWidth / 2, r.top + el.clientHeight / 2);
+    if (middle.current) setCurrent(middle.current.page);
+  }, [placeAt]);
+  useEffect(onScroll, [onScroll, doc, scale]);
+
+  /** Follow a link within the PDF, to its page and the place on it. */
+  const follow = useCallback(
+    async (dest: unknown) => {
+      if (!doc) return;
+      const to = typeof dest === "string" ? await doc.getDestination(dest) : Array.isArray(dest) ? dest : null;
+      if (!to) return;
+      const index = typeof to[0] === "number" ? to[0] : await doc.getPageIndex(to[0]);
+      const page = await doc.getPage(index + 1);
+      const pane = stage.current;
+      const el = pane?.querySelector<HTMLElement>(`[data-page="${index + 1}"]`);
+      if (!pane || !el) return;
+      const kind = (to[1] as { name?: string } | undefined)?.name ?? "";
+      const top = kind === "XYZ" ? to[3] : kind === "FitH" || kind === "FitBH" ? to[2] : null;
+      const y = typeof top === "number" ? page.getViewport({ scale: 1 }).convertToViewportPoint(0, top)[1] : 0;
+      setBack({ page: middle.current?.page ?? 1, top: pane.scrollTop / pane.scrollHeight });
+      pane.scrollTop += el.getBoundingClientRect().top - pane.getBoundingClientRect().top + Math.max(0, y * scaleNow.current - 24);
+    },
+    [doc],
+  );
+  const { onLink } = p;
+  const onFollow = useCallback((link: { url?: string; dest?: unknown }) => (link.url ? onLink(link.url) : void follow(link.dest).catch(() => {})), [follow, onLink]);
+
+  /** The page number being typed. */
+  const [typed, setTyped] = useState<string | null>(null);
 
   return (
     <section className="mod pdf" aria-label="PDF preview">
-      <div className="sync">
-        <button aria-label="Go to this place in the PDF" title="Go to this place in the PDF (Ctrl+Alt+J)" onClick={p.onJumpToPdf}>
+      <div className="phead">
+        <button className="ib" aria-label="Go to this place in the PDF" title="Go to this place in the PDF (Ctrl+Alt+J)" onClick={p.onJumpToPdf}>
           <Icon name="right" />
         </button>
-      </div>
-      <div className="phead">
         {p.compiling ? (
           <button className="btn" onClick={p.onCancel}>
             Stop compiling
           </button>
         ) : (
-          <button className="btn go" onClick={p.onCompile} title="Recompile (Ctrl+Enter)">
+          <button
+            className="btn go"
+            onClick={p.onCompile}
+            title={p.target ? `The document does not read ${p.target}, so it is compiled on its own (Ctrl+Enter)` : "Recompile (Ctrl+Enter)"}
+          >
             <Icon name="play" />
-            Recompile
+            {p.target ? "Compile this file" : "Recompile"}
           </button>
         )}
         <button className="ib" aria-label="Logs and messages" title="Logs and messages" onClick={p.onLogs}>
           <Icon name="log" />
         </button>
         {p.errors > 0 && <i className="badge">{p.errors}</i>}
-        {p.errors === 0 && p.warnings > 0 && <span className="tag warn">{p.warnings} warnings</span>}
+        {p.errors === 0 && p.warnings > 0 && (
+          <button className="tag warn" title="See what the warnings are" onClick={p.onLogs}>
+            {p.warnings} {p.warnings === 1 ? "warning" : "warnings"}
+          </button>
+        )}
         <button className="ib" aria-label="Save a copy of the PDF" title="Save a copy of the PDF" disabled={!doc} onClick={p.onSavePdf}>
           <Icon name="down" />
         </button>
@@ -150,24 +265,75 @@ export function Preview(p: Props) {
           <button className="ib" aria-label="Next page" disabled={current >= sizes.length} onClick={() => goTo(current + 1)}>
             <Icon name="chev" />
           </button>
-          <span className="pgbox">{sizes.length ? current : 0}</span>/ {sizes.length}
+          <input
+            className="pgbox"
+            aria-label="Page"
+            title="Type a page number and press Enter"
+            inputMode="numeric"
+            disabled={!sizes.length}
+            value={typed ?? (sizes.length ? current : 0)}
+            onFocus={(e) => e.target.select()}
+            onChange={(e) => setTyped(e.target.value.replace(/\D/g, "").slice(0, 5))}
+            onBlur={() => setTyped(null)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setTyped(null);
+              if (e.key !== "Enter") return;
+              if (typed) goTo(Math.min(sizes.length, Math.max(1, Number(typed))));
+              setTyped(null);
+            }}
+          />
+          / {sizes.length}
           <button className="ib" aria-label="Zoom out" style={{ marginLeft: 8 }} onClick={() => step(-0.1)}>
             −
           </button>
           <button className="ib" aria-label="Zoom in" onClick={() => step(0.1)}>
             +
           </button>
-          <button className="zoomv" title="Fit the page to the panel" onClick={() => setZoom("fit")}>
-            {Math.round(scale * 100)}%
-          </button>
+          <Menu
+            className="zoomv"
+            ariaLabel={`Size of the page: ${Math.round(scale * 100)}%`}
+            buttonProps={{ title: "Size of the page (Ctrl and the mouse wheel change it too)" }}
+            label={`${Math.round(scale * 100)}%`}
+            items={[
+              { label: "Fit the whole page", checked: zoom === "page", run: () => setZoom("page") },
+              { label: "Fit the width", checked: zoom === "width", run: () => setZoom("width") },
+              "separator",
+              ...[0.5, 0.75, 1, 1.25, 1.5, 2, 3].map((z) => ({ label: `${z * 100}%`, checked: zoom === z, run: () => setZoom(z) })),
+            ]}
+          />
         </div>
       </div>
+      {p.alone && (
+        <div className="pstrip">
+          <span title={p.alone}>
+            <b>{p.alone}</b> on its own
+          </span>
+          <button className="btn" onClick={p.onShowDocument}>
+            Show the document
+          </button>
+        </div>
+      )}
+      {back && (
+        <div className="pstrip">
+          <span>You followed a link from page {back.page}.</span>
+          <button
+            className="btn"
+            onClick={() => {
+              const el = stage.current;
+              if (el) el.scrollTop = back.top * el.scrollHeight;
+              setBack(null);
+            }}
+          >
+            Go back
+          </button>
+        </div>
+      )}
       <div className="ruler" aria-hidden="true" />
       <div className="stage" ref={stage} onScroll={onScroll}>
         {!doc && (
           <div className="pdf-empty">
             <p>{p.compiling ? "Compiling…" : "No PDF yet."}</p>
-            {!p.compiling && <p>Press Recompile to typeset the document.</p>}
+            {!p.compiling && <p>Press {p.target ? "Compile this file" : "Recompile"} to typeset {p.target ? "it" : "the document"}.</p>}
           </div>
         )}
         {doc &&
@@ -182,6 +348,7 @@ export function Preview(p: Props) {
               scale={scale}
               highlight={p.highlight?.page === i + 1 ? p.highlight : null}
               onJump={p.onJumpToSource}
+              onFollow={onFollow}
             />
           ))}
       </div>
@@ -196,10 +363,13 @@ function Page(p: {
   scale: number;
   highlight: Highlight | null;
   onJump: (page: number, x: number, y: number) => void;
+  onFollow: (link: { url?: string; dest?: unknown }) => void;
 }) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [visible, setVisible] = useState(false);
+  const words = useRef<HTMLDivElement>(null);
+  const [links, setLinks] = useState<{ box: number[]; url?: string; dest?: unknown; name: string }[]>([]);
 
   useEffect(() => {
     const el = wrap.current;
@@ -247,6 +417,40 @@ function Page(p: {
     };
   }, [visible, p.doc, p.number, p.scale]);
 
+  // The page's words, unseen over its picture, so they can be selected and copied; and its links.
+  useEffect(() => {
+    const layer = words.current;
+    if (!layer || !visible) return;
+    let drawn: TextLayer | null = null;
+    let stale = false;
+    void (async () => {
+      const [pdfjs, page] = await Promise.all([pdfLibrary(), p.doc.getPage(p.number)]);
+      if (stale) return;
+      const viewport = page.getViewport({ scale: 1 });
+      drawn = new pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: layer, viewport });
+      await drawn.render();
+      const notes: { subtype?: string; rect?: number[]; url?: string; dest?: unknown }[] = await page.getAnnotations();
+      if (stale) return;
+      setLinks(
+        notes.flatMap((n) => {
+          if (n.subtype !== "Link" || !n.rect || (!n.url && !n.dest)) return [];
+          const [x1, y1] = viewport.convertToViewportPoint(n.rect[0], n.rect[1]);
+          const [x2, y2] = viewport.convertToViewportPoint(n.rect[2], n.rect[3]);
+          const box = [Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1)];
+          return [{ box, url: n.url, dest: n.dest, name: n.url ?? "Go to where this points" }];
+        }),
+      );
+    })().catch(() => {
+      // Cancelled, or a page whose words cannot be read: its picture is there all the same.
+    });
+    return () => {
+      stale = true;
+      drawn?.cancel();
+      layer.replaceChildren();
+      setLinks([]);
+    };
+  }, [visible, p.doc, p.number]);
+
   const h = p.highlight;
   return (
     <div
@@ -254,13 +458,23 @@ function Page(p: {
       className="pdf-page"
       data-page={p.number}
       style={{ width: p.size.width * p.scale, height: p.size.height * p.scale }}
-      title="Double-click to go to the source"
       onDoubleClick={(e) => {
         const r = e.currentTarget.getBoundingClientRect();
         p.onJump(p.number, (e.clientX - r.left) / p.scale, (e.clientY - r.top) / p.scale);
       }}
     >
       <canvas ref={canvas} />
+      <div ref={words} className="pdf-words" style={{ "--total-scale-factor": p.scale } as React.CSSProperties} />
+      {links.map((l, i) => (
+        <button
+          key={i}
+          className="pdf-link"
+          aria-label={l.name}
+          title={l.name}
+          style={{ left: l.box[0] * p.scale, top: l.box[1] * p.scale, width: l.box[2] * p.scale, height: l.box[3] * p.scale }}
+          onClick={() => p.onFollow(l)}
+        />
+      ))}
       {h && (
         <div
           key={h.nonce}

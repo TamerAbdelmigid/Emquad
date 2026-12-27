@@ -291,6 +291,19 @@ fn current(session: &Session) -> Result<Project> {
         .ok_or_else(|| Error::app("no_project", "No project is open"))
 }
 
+/// The open project, when it is still the one the page means: `root`, as the page was given it.
+/// While another is being opened, what the page sends of the one before must not go to it.
+fn current_at(session: &Session, root: &str) -> Result<Project> {
+    let project = current(session)?;
+    if project.root.to_string_lossy() != root {
+        return Err(Error::app(
+            "project_closed",
+            "That project is no longer open",
+        ));
+    }
+    Ok(project)
+}
+
 fn activate(
     app: &AppHandle,
     window: &tauri::Window,
@@ -580,7 +593,7 @@ fn pdf_save_with_comments_blocking(
     let session = state.session(window.label());
     let p = current(&session)?;
     let pdf = compiled_pdf(&p)?;
-    let sync = synctex(&session, &p)?;
+    let sync = synctex(&session, &p, None)?;
     let comments = comments::visible(comments::load(&p)?);
     let notes =
         crate::pdfnotes::comment_notes(&comments, &|file, line| sync.forward_from(file, line));
@@ -611,7 +624,7 @@ fn pdf_save_with_changes_blocking(
     let session = state.session(window.label());
     let p = current(&session)?;
     let pdf = compiled_pdf(&p)?;
-    let sync = synctex(&session, &p)?;
+    let sync = synctex(&session, &p, None)?;
     let h = History::open(&p)?;
     // Written into a file to send: every working file read, none taken from the cache.
     let (old, new) = trees(&p, &h, WORKING, Some(&version), None)?;
@@ -649,11 +662,14 @@ pub fn settings_get(state: State<AppState>) -> Result<Settings> {
     Settings::load(&state.config_dir)
 }
 
+// Each setting is an argument of its own, so that the page sends only those that changed.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub fn settings_update(
     state: State<AppState>,
     display_name: Option<String>,
     compile_on_save: Option<bool>,
+    autosave: Option<bool>,
     editor_font_size: Option<u32>,
     theme: Option<String>,
     spellcheck: Option<String>,
@@ -665,6 +681,9 @@ pub fn settings_update(
         }
         if let Some(v) = compile_on_save {
             s.compile_on_save = v;
+        }
+        if let Some(v) = autosave {
+            s.autosave = v;
         }
         if let Some(v) = editor_font_size {
             s.editor_font_size = v.clamp(9, 28);
@@ -865,10 +884,15 @@ pub fn engines_available(state: State<AppState>) -> Engines {
 }
 
 #[tauri::command(async)]
-pub fn ui_state_save(window: tauri::Window, state: State<AppState>, json: String) -> Result<()> {
+pub fn ui_state_save(
+    window: tauri::Window,
+    state: State<AppState>,
+    root: String,
+    json: String,
+) -> Result<()> {
     let session = state.session(window.label());
     atomic_write(
-        &current(&session)?.data_dir().join("state.json"),
+        &current_at(&session, &root)?.data_dir().join("state.json"),
         json.as_bytes(),
     )
 }
@@ -895,6 +919,26 @@ pub fn file_write(
     project.write_file(&path, &text)?;
     session.own_writes.record(&path, &project.resolve(&path)?);
     Ok(())
+}
+
+/// Save a file of the project at `root`, only if it still holds `was`, what the app last read or
+/// saved: one another program has changed since is left as it is. Whether it was saved.
+#[tauri::command(async)]
+pub fn file_save(
+    window: tauri::Window,
+    state: State<AppState>,
+    root: String,
+    path: String,
+    text: String,
+    was: String,
+) -> Result<bool> {
+    let session = state.session(window.label());
+    let project = current_at(&session, &root)?;
+    let written = project.write_if_unchanged(&path, &text, &was)?;
+    if written {
+        session.own_writes.record(&path, &project.resolve(&path)?);
+    }
+    Ok(written)
 }
 
 #[tauri::command(async)]
@@ -1040,15 +1084,21 @@ pub fn picture_import(
 
 // ---------- compile ----------
 
+/// Compile the document, or with `alone` that one file on its own.
 #[tauri::command]
-pub async fn compile_run(app: AppHandle, window: tauri::Window) -> Result<BuildOutput> {
-    blocking(move || compile_run_blocking(app.clone(), window, app.state())).await
+pub async fn compile_run(
+    app: AppHandle,
+    window: tauri::Window,
+    alone: Option<String>,
+) -> Result<BuildOutput> {
+    blocking(move || compile_run_blocking(app.clone(), window, app.state(), alone)).await
 }
 
 fn compile_run_blocking(
     app: AppHandle,
     window: tauri::Window,
     state: State<AppState>,
+    alone: Option<String>,
 ) -> Result<BuildOutput> {
     let session = state.session(window.label());
     let project = current(&session)?;
@@ -1063,8 +1113,11 @@ fn compile_run_blocking(
     let on_log = |lines: &[String]| {
         let _ = app.emit_to(window.label(), "compile://log", lines);
     };
-    let output = compile::run(&project, engine.as_ref(), &session.compile_pid, &on_log)?;
-    Ok(output)
+    let (engine, running) = (engine.as_ref(), &session.compile_pid);
+    match alone {
+        Some(file) => compile::run_alone(&project, &file, engine, running, &on_log),
+        None => compile::run(&project, engine, running, &on_log),
+    }
 }
 
 #[tauri::command(async)]
@@ -1091,20 +1144,84 @@ pub fn project_image(
     Ok(tauri::ipc::Response::new(fs::read(found)?))
 }
 
+/// What picture there is of what a `.tex` file draws, for visual mode to show it.
 #[tauri::command(async)]
-pub fn pdf_read(window: tauri::Window, state: State<AppState>) -> Result<tauri::ipc::Response> {
-    let session = state.session(window.label());
-    let bytes = fs::read(compile::pdf_path(&current(&session)?))
-        .map_err(|_| Error::app("no_pdf", "There is no PDF yet. Compile the document first."))?;
-    Ok(tauri::ipc::Response::new(bytes))
+pub fn drawing_find(
+    window: tauri::Window,
+    state: State<AppState>,
+    path: String,
+) -> Result<Option<compile::Drawing>> {
+    compile::drawing(&current(&state.session(window.label()))?, &path)
 }
 
-/// Save a copy of the compiled PDF wherever the user chose.
+/// The PDF of the last compile, or of the file `alone` compiled on its own.
+fn pdf_of(project: &Project, alone: Option<&str>) -> Result<PathBuf> {
+    match alone {
+        None => compiled_pdf(project),
+        Some(file) => compile::alone_pdf(project, file).ok_or_else(|| {
+            Error::app(
+                "no_pdf",
+                format!("There is no PDF of {file} yet. Compile it first."),
+            )
+        }),
+    }
+}
+
 #[tauri::command(async)]
-pub fn pdf_save(window: tauri::Window, state: State<AppState>, dest: String) -> Result<()> {
+pub fn pdf_read(
+    window: tauri::Window,
+    state: State<AppState>,
+    alone: Option<String>,
+) -> Result<tauri::ipc::Response> {
+    let session = state.session(window.label());
+    let pdf = pdf_of(&current(&session)?, alone.as_deref())?;
+    Ok(tauri::ipc::Response::new(fs::read(pdf)?))
+}
+
+/// Open a web or mail address a PDF links to, in the program this computer opens those with.
+/// Anything else a link could name, such as a file or a program, is refused.
+#[tauri::command(async)]
+pub fn link_open(url: String) -> Result<()> {
+    let lower = url.to_ascii_lowercase();
+    let known = ["https://", "http://", "mailto:"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme));
+    let plain = url.len() <= 2000
+        && url
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !"\"'<>^`|\\".contains(c));
+    if !known || !plain {
+        return Err(Error::app(
+            "bad_link",
+            "Emquad opens only web and mail addresses from a PDF",
+        ));
+    }
+    let mut command = if cfg!(windows) {
+        let mut c = std::process::Command::new("rundll32.exe");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    compile::quiet(command.arg(&url))
+        .spawn()
+        .map_err(|e| Error::app("link_failed", format!("The link could not be opened: {e}")))?;
+    Ok(())
+}
+
+/// Save a copy of the compiled PDF, or of the file `alone`'s own, wherever the user chose.
+#[tauri::command(async)]
+pub fn pdf_save(
+    window: tauri::Window,
+    state: State<AppState>,
+    dest: String,
+    alone: Option<String>,
+) -> Result<()> {
     let session = state.session(window.label());
     let dest = pdf_destination(&dest)?;
-    let pdf = compiled_pdf(&current(&session)?)?;
+    let pdf = pdf_of(&current(&session)?, alone.as_deref())?;
     // Through a temporary file beside the destination, so a failure leaves no part of one.
     let parent = dest
         .parent()
@@ -1115,11 +1232,20 @@ pub fn pdf_save(window: tauri::Window, state: State<AppState>, dest: String) -> 
     Ok(())
 }
 
-/// The source/PDF map of the last compile: the one already read, while its file is unchanged.
-fn synctex(session: &Session, project: &Project) -> Result<Arc<SyncTex>> {
-    let main = project.resolve(&project.info.main_file)?;
-    let cwd = main.parent().unwrap_or(&project.root);
-    let base = compile::pdf_path(project);
+/// The source/PDF map of the last compile, or of the file `alone` compiled on its own: the one
+/// already read, while its file is unchanged.
+fn synctex(session: &Session, project: &Project, alone: Option<&str>) -> Result<Arc<SyncTex>> {
+    let (cwd, base) = match alone {
+        Some(file) => (
+            compile::alone_folder(project, file)?,
+            pdf_of(project, alone)?,
+        ),
+        None => {
+            let main = project.resolve(&project.info.main_file)?;
+            let folder = main.parent().unwrap_or(&project.root).to_path_buf();
+            (folder, compile::pdf_path(project))
+        }
+    };
     let gz = base.with_extension("synctex.gz");
     let file = if gz.is_file() {
         gz
@@ -1135,7 +1261,7 @@ fn synctex(session: &Session, project: &Project) -> Result<Arc<SyncTex>> {
     {
         return Ok(map.clone());
     }
-    let map = Arc::new(SyncTex::load(&file, cwd, &project.root)?);
+    let map = Arc::new(SyncTex::load(&file, &cwd, &project.root)?);
     *cached = stamp.map(|stamp| (stamp, map.clone()));
     Ok(map)
 }
@@ -1146,9 +1272,10 @@ pub fn synctex_forward(
     state: State<AppState>,
     file: String,
     line: u32,
+    alone: Option<String>,
 ) -> Result<Option<PdfRect>> {
     let session = state.session(window.label());
-    Ok(synctex(&session, &current(&session)?)?.forward(&file, line))
+    Ok(synctex(&session, &current(&session)?, alone.as_deref())?.forward(&file, line))
 }
 
 #[tauri::command(async)]
@@ -1158,13 +1285,15 @@ pub fn synctex_inverse(
     page: u32,
     x: f64,
     y: f64,
+    alone: Option<String>,
 ) -> Result<Option<SourcePos>> {
     let session = state.session(window.label());
-    Ok(synctex(&session, &current(&session)?)?.inverse(page, x, y))
+    Ok(synctex(&session, &current(&session)?, alone.as_deref())?.inverse(page, x, y))
 }
 
-/// Where lines `from` to `to` of `file` were set in the last compile, for the page view to draw
-/// a block of LaTeX as it prints. Nothing before the first compile.
+/// Where lines `from` to `to` of `file` were set in the last compile, or in that of the file
+/// `alone` on its own, for the page view to draw a block of LaTeX as it prints. Nothing before
+/// the first compile.
 #[tauri::command(async)]
 pub fn synctex_block(
     window: tauri::Window,
@@ -1172,9 +1301,10 @@ pub fn synctex_block(
     file: String,
     from: u32,
     to: u32,
+    alone: Option<String>,
 ) -> Result<Option<PdfRect>> {
     let session = state.session(window.label());
-    Ok(synctex(&session, &current(&session)?)
+    Ok(synctex(&session, &current(&session)?, alone.as_deref())
         .ok()
         .and_then(|map| map.block(&file, from, to)))
 }
@@ -1188,7 +1318,7 @@ pub fn synctex_page_starts(
     file: String,
 ) -> Result<Vec<PageStart>> {
     let session = state.session(window.label());
-    Ok(match synctex(&session, &current(&session)?) {
+    Ok(match synctex(&session, &current(&session)?, None) {
         Ok(map) => map.page_starts(&file),
         Err(_) => Vec::new(),
     })

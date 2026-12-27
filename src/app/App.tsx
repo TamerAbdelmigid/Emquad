@@ -37,6 +37,8 @@ const historyBackend = {
   cancel: api.reviewCancel,
 };
 
+const openLink = (url: string) => void act.openLink(url);
+
 /** The file text the outline is read from; one function for the life of the app. */
 const readBuffer = (path: string) => buffers.text(path);
 
@@ -62,6 +64,8 @@ export function App() {
       comment: act.startComment,
       equation: () => store().set({ dialog: "equation" }),
       link: () => store().set({ dialog: "link" }),
+      edited: act.autosaveSoon,
+      moved: act.persistSoon,
     });
     // A picture pasted on its own, such as a screenshot, becomes a figure.
     onPastedPicture((file) => void act.addPictures([{ file }]));
@@ -129,6 +133,9 @@ export function App() {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
+  // How the window is laid out is remembered however it was changed.
+  useEffect(() => act.persistSoon(), [s.layout, s.filesOpen]);
+
   const sections = useOutline(s.active, readBuffer);
 
   // The page view draws the file on screen broken into pages where the last compile broke them.
@@ -159,6 +166,29 @@ export function App() {
     [notify],
   );
 
+  // The window is a web page underneath, and loading it again would lose what is not saved. So
+  // the keys that do that never do, and nor does the browser's own menu, except over text, where
+  // it is needed to copy and paste.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const reload = e.key === "F5" || e.key === "BrowserRefresh" || ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "r");
+      if (!reload) return;
+      e.preventDefault();
+      // As in other LaTeX editors.
+      if (e.key === "F5" && !e.repeat && store().root && store().view === "editor" && !store().ask && !store().dialog) void act.compile();
+    };
+    const onMenu = (e: MouseEvent) => {
+      const over = e.target instanceof Element ? e.target : null;
+      if (!over?.closest("input, textarea, [contenteditable=true], .cm-content") && window.getSelection()?.isCollapsed !== false) e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("contextmenu", onMenu);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("contextmenu", onMenu);
+    };
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || !store().root) return;
@@ -177,6 +207,10 @@ export function App() {
       else if (e.shiftKey && key === "b") run(() => set({ filesOpen: !store().filesOpen }));
       else if (!e.shiftKey && key === "enter") run(() => void act.compile());
       else if (!e.shiftKey && key === "s") run(() => void act.saveAndMaybeCompile());
+      else if (store().view === "editor" && !store().dialog && !store().ask) {
+        if (key === "tab") run(() => act.stepTab(e.shiftKey ? -1 : 1));
+        else if (!e.shiftKey && !e.altKey && (key === "w" || key === "f4")) run(() => void (store().active && act.closeTab(store().active!)));
+      } else if (key === "w") e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -204,13 +238,19 @@ export function App() {
 
   const needsName = s.settings !== null && s.settings.displayName.trim() === "";
 
+  const alone = s.alone;
+  const loadPdf = useCallback(() => api.pdfRead(alone), [alone]);
+  const target = s.active && s.index.apart.includes(s.active) ? s.active : null;
+
   const savePdf = async () => {
+    // A figure's own PDF belongs beside its source, under the same name, where the document takes it from.
+    const beside = s.alone && `${s.root}/${s.alone.replace(/\.tex$/i, "")}`.replace(/\//g, "\\");
     const dest = await saveDialog({
       title: "Save a copy of the PDF",
-      defaultPath: `${s.info?.name ?? "document"}.pdf`,
+      defaultPath: `${beside ?? s.info?.name ?? "document"}.pdf`,
       filters: [{ name: "PDF", extensions: ["pdf"] }],
     });
-    if (dest) await act.guard(() => api.pdfSave(dest));
+    if (dest) await act.guard(() => api.pdfSave(dest, s.alone));
   };
 
   // Columns: rail, gap, [files, handle], [source], [handle], [pdf]. The handles are the gaps.
@@ -265,6 +305,7 @@ export function App() {
                   { label: "Add files from disk…", run: () => void act.addFilesFromDisk() },
                   "separator",
                   { label: "Save", hint: "Ctrl+S", run: () => void act.save() },
+                  { label: "Close this file", hint: "Ctrl+W", disabled: !s.active, run: () => void (s.active && act.closeTab(s.active)) },
                   { label: "Save snapshot…", hint: "Ctrl+Shift+S", run: () => void act.saveSnapshot() },
                   "separator",
                   { label: "Import bundle…", hint: "Ctrl+Shift+I", run: () => void act.importBundle() },
@@ -327,6 +368,7 @@ export function App() {
                   layoutItem("PDF only", "pdf"),
                   "separator",
                   { label: s.filesOpen ? "Hide file panel" : "Show file panel", hint: "Ctrl+Shift+B", run: () => set({ filesOpen: !s.filesOpen }) },
+                  { label: "Compile this file on its own", disabled: !s.active?.endsWith(".tex") || s.active === s.info?.mainFile, run: () => void act.compile({ alone: s.active }) },
                   { label: "Logs and messages", run: () => set({ dialog: "logs" }) },
                   { label: "History", hint: "Ctrl+Shift+H", run: () => openHistory() },
                 ]}
@@ -463,10 +505,14 @@ export function App() {
               onMoveSection={act.moveSection}
               onStepSection={act.stepSection}
               onNew={(isDir, parent) => void act.newEntry(isDir, parent)}
+              closed={s.closedFolders}
+              onToggleFolder={act.toggleFolder}
+              onCompileAlone={(path) => void act.openFile(path).then(() => act.compile({ alone: path }))}
               onRename={(path) => void act.renameEntry(path)}
+              onMove={(path) => void act.moveEntry(path)}
               onDelete={(path) => void act.deleteEntry(path)}
               onSetMain={(path) => void act.setMainFile(path)}
-              onAddFromDisk={() => void act.addFilesFromDisk()}
+              onAddFromDisk={(folder) => void act.addFilesFromDisk(folder)}
               onClose={() => set({ filesOpen: false })}
             />
           )}
@@ -477,7 +523,7 @@ export function App() {
               step={16}
               onDrag={(x, work) => set({ filesWidth: act.clampFiles(x - work.getBoundingClientRect().left - 58) })}
               onStep={(by) => set({ filesWidth: act.clampFiles(s.filesWidth + by) })}
-              onDone={act.persistUi}
+              onDone={() => void act.persistUi()}
             />
           )}
 
@@ -491,9 +537,12 @@ export function App() {
               visual={s.visual}
               onVisual={(visual) => {
                 set({ visual });
-                act.persistUi();
+                void act.persistUi();
               }}
-              onSelect={(path) => set({ active: path })}
+              onSelect={(path) => {
+                set({ active: path });
+                act.persistSoon();
+              }}
               onClose={(path) => void act.closeTab(path)}
               onComment={act.startComment}
               symbolsOpen={s.symbols}
@@ -507,12 +556,12 @@ export function App() {
               pageView={s.pageView}
               onPageView={(pageView) => {
                 set({ pageView });
-                act.persistUi();
+                void act.persistUi();
               }}
               zoom={s.pageZoom}
               onZoom={(zoom) => {
                 set({ pageZoom: act.clampZoom(zoom) });
-                act.persistUi();
+                void act.persistUi();
               }}
               ribbon={{
                 equation: () => set({ dialog: "equation" }),
@@ -556,14 +605,19 @@ export function App() {
                 set({ split: act.clampSplit((x - area.left) / area.width) });
               }}
               onStep={(by) => set({ split: act.clampSplit(s.split + by) })}
-              onDone={act.persistUi}
+              onDone={() => void act.persistUi()}
             />
           )}
 
           {s.layout !== "editor" && (
             <Preview
               version={s.pdfVersion}
-              load={api.pdfRead}
+              load={loadPdf}
+              of={`${s.root}|${s.alone ?? ""}`}
+              alone={s.alone}
+              target={target}
+              onShowDocument={act.showDocument}
+              onLink={openLink}
               compiling={s.compiling}
               errors={errors.length}
               warnings={warnings}
@@ -667,6 +721,17 @@ function Toast() {
   return (
     <div className={`toast${toast.error ? " error" : ""}`} role={toast.error ? "alert" : "status"}>
       <span>{toast.text}</span>
+      {toast.action && (
+        <button
+          className="toast-act"
+          onClick={() => {
+            set({ toast: null });
+            toast.action!.run();
+          }}
+        >
+          {toast.action.label}
+        </button>
+      )}
       <button className="ib" aria-label="Dismiss" onClick={() => set({ toast: null })}>
         <Icon name="x" size={12} />
       </button>

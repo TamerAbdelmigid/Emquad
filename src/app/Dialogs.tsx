@@ -21,6 +21,7 @@ import {
   myCommandsNow,
   openFile,
   packagesNow,
+  projectFiles,
   selectedSource,
   selectedWords,
   setCitationStyle,
@@ -30,6 +31,7 @@ import type { Reference } from "../features/editor/bib";
 import { labelGroups } from "../features/editor/references";
 import type { PackageLine } from "../features/editor/bridge";
 import { STYLES } from "../features/editor/citationStyle";
+import { pictureUrl } from "../shared/picture";
 import { EquationDialog } from "./EquationDialog";
 
 const TEMPLATES = [
@@ -65,8 +67,11 @@ const SPELLING = [
 const megabytes = (bytes: number) => `${Math.max(1, Math.round(bytes / (1 << 20)))} MB`;
 
 const SHORTCUTS: [string, string][] = [
-  ["Recompile", "Ctrl+Enter"],
+  ["Recompile", "Ctrl+Enter, F5"],
   ["Save (and recompile, when compile on save is on)", "Ctrl+S"],
+  ["Next or previous open file", "Ctrl+Tab, Ctrl+Shift+Tab"],
+  ["Close the open file", "Ctrl+W"],
+  ["Make the PDF larger or smaller", "Ctrl+mouse wheel over it"],
   ["Bold, italic, underline", "Ctrl+B, Ctrl+I, Ctrl+U"],
   ["Go to this place in the PDF", "Ctrl+Alt+J"],
   ["Go to the source", "Double-click in the PDF"],
@@ -120,6 +125,7 @@ export function Dialogs() {
       {dialog === "link" && <LinkDialog onClose={close} />}
       {dialog === "packages" && <PackagesDialog onClose={close} />}
       {dialog === "myCommands" && <MyCommandsDialog onClose={close} />}
+      {dialog === "picture" && <PictureDialog onClose={close} />}
       {dialog === "shortcuts" && (
         <Dialog title="Keyboard shortcuts" onClose={close}>
           <dl className="keys">
@@ -162,19 +168,45 @@ function AskDialog() {
           answer(isPrompt ? value : "yes");
         }}
       >
-        {isPrompt && (
+        {ask.choices ? (
           <div className="f">
             <label htmlFor="ask-value" className="sr">
               {ask.title}
             </label>
-            <input id="ask-value" type="text" autoFocus value={value} onChange={(e) => setValue(e.target.value)} />
+            <select id="ask-value" autoFocus value={value} onChange={(e) => setValue(e.target.value)}>
+              {ask.choices.map((c) => (
+                <option key={c.value} value={c.value}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : isPrompt && (
+          <div className="f">
+            <label htmlFor="ask-value" className="sr">
+              {ask.title}
+            </label>
+            <input
+              id="ask-value"
+              type="text"
+              autoFocus
+              // A file's name is typed over without its ending.
+              onFocus={(e) => e.target.setSelectionRange(0, /^[^/]+\.\w+$/.test(value) ? value.lastIndexOf(".") : value.length)}
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+            />
           </div>
         )}
         <div className="end">
           <button type="button" className="btn" onClick={() => answer(null)}>
             Cancel
           </button>
-          <button type="submit" className={`btn ${ask.danger ? "dark" : "go"}`} autoFocus={!isPrompt}>
+          {ask.otherLabel && (
+            <button type="button" className="btn" onClick={() => answer("other")}>
+              {ask.otherLabel}
+            </button>
+          )}
+          <button type="submit" data-first={ask.otherLabel ? "" : undefined} className={`btn ${ask.danger ? "dark" : "go"}`} autoFocus={!isPrompt}>
             {ask.confirmLabel}
           </button>
         </div>
@@ -792,7 +824,9 @@ function LogsDialog({ onClose }: { onClose: () => void }) {
   const build = useStore((s) => s.build);
   const log = useStore((s) => s.log);
   const [raw, setRaw] = useState(false);
-  const all = (build?.diagnostics ?? []).map((d) => ({ d, help: helpFor(d) }));
+  // What stopped the compile first, then the rest, each in the order it was said.
+  const order = [...(build?.diagnostics ?? [])].sort((a, b) => Number(b.severity === "error") - Number(a.severity === "error"));
+  const all = order.map((d) => ({ d, help: helpFor(d) }));
   // Notes on how the text is set (a line a little too wide) are kept apart, out of the way.
   const items = all.filter((x) => !x.help?.note);
   const notes = all.filter((x) => x.help?.note);
@@ -842,6 +876,64 @@ function LogsDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** A picture or PDF of the project, to look at. */
+function PictureDialog({ onClose }: { onClose: () => void }) {
+  const path = useStore((s) => s.picture) ?? "";
+  const [url, setUrl] = useState<string | null | undefined>(undefined);
+  const [pages, setPages] = useState(1);
+  const [page, setPage] = useState(1);
+  useEffect(() => {
+    let stale = false;
+    let made: string | null = null;
+    void pictureUrl(path, page).then((found) => {
+      made = found?.url ?? null;
+      if (stale) return release(made);
+      setUrl(made);
+      setPages(found?.pages ?? 1);
+    });
+    return () => {
+      stale = true;
+      release(made);
+    };
+  }, [path, page]);
+  const source = path.replace(/\.[^./]+$/, ".tex");
+  const drawnBy = /\.pdf$/i.test(path) && projectFiles().includes(source) ? source : null;
+  return (
+    <Dialog title={path} onClose={onClose} wide>
+      <div className="picture-view">
+        {url === undefined && <p>Opening…</p>}
+        {url === null && <p>This file could not be shown. It may be damaged, or larger than 30 MB.</p>}
+        {url && <img src={url} alt={pages > 1 ? `${path}, page ${page}` : path} />}
+      </div>
+      <div className="end">
+        {pages > 1 && (
+          <span className="picture-pages">
+            <button className="btn" disabled={page <= 1} onClick={() => setPage(page - 1)}>
+              Previous page
+            </button>
+            {page} / {pages}
+            <button className="btn" disabled={page >= pages} onClick={() => setPage(page + 1)}>
+              Next page
+            </button>
+          </span>
+        )}
+        {drawnBy && (
+          <button className="btn" onClick={() => (onClose(), void openFile(drawnBy))}>
+            Open its source
+          </button>
+        )}
+        <button className="btn go" data-first="" onClick={onClose}>
+          Close
+        </button>
+      </div>
+    </Dialog>
+  );
+}
+
+const release = (url: string | null) => {
+  if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
+};
+
 /** The words the user has added to the dictionary, each with a way to take it out again. */
 function OwnWords() {
   const words = useStore((s) => s.settings?.dictionary ?? []);
@@ -878,6 +970,7 @@ export function SettingsDialog({ onClose, firstRun = false }: { onClose: () => v
   const settings = useStore((s) => s.settings);
   const set = useStore((s) => s.set);
   const [name, setName] = useState(settings?.displayName ?? "");
+  const [autosave, setAutosave] = useState(settings?.autosave ?? true);
   const [compileOnSave, setCompileOnSave] = useState(settings?.compileOnSave ?? true);
   const [fontSize, setFontSize] = useState(settings?.editorFontSize ?? 13);
   const [theme, setTheme] = useState(settings?.theme ?? "fieldwork");
@@ -896,7 +989,7 @@ export function SettingsDialog({ onClose, firstRun = false }: { onClose: () => v
   }, [settings]);
   const submit = () =>
     guard(async () => {
-      set({ settings: await api.settingsUpdate({ displayName: name, compileOnSave, editorFontSize: fontSize, theme, spellcheck }) });
+      set({ settings: await api.settingsUpdate({ displayName: name, autosave, compileOnSave, editorFontSize: fontSize, theme, spellcheck }) });
       if (info && engine !== info.engine) set({ info: await api.projectSetEngine(engine) });
       if (info && projectSpelling !== info.spellcheck) set({ info: await api.projectSetSpellcheck(projectSpelling) });
       void applySpelling();
@@ -921,6 +1014,11 @@ export function SettingsDialog({ onClose, firstRun = false }: { onClose: () => v
         </div>
         {!firstRun && (
           <>
+            <label className="ck">
+              <input id="set-autosave" type="checkbox" checked={autosave} onChange={(e) => setAutosave(e.target.checked)} />
+              <span>Save by itself</span>
+              <small>saves when you pause, without recompiling</small>
+            </label>
             <label className="ck">
               <input id="set-cos" type="checkbox" checked={compileOnSave} onChange={(e) => setCompileOnSave(e.target.checked)} />
               <span>Compile when saving</span>

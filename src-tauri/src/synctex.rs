@@ -93,7 +93,7 @@ pub struct SyncTex {
     lines: HashMap<u32, BTreeMap<u32, Vec<(usize, usize)>>>,
 }
 
-fn normalise(raw: &str, cwd: &Path, root: &Path) -> String {
+pub(crate) fn normalise(raw: &str, cwd: &Path, root: &Path) -> String {
     let raw = raw.trim().replace('\\', "/");
     let path = Path::new(&raw);
     let absolute = if path.is_absolute() {

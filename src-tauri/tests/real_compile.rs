@@ -125,3 +125,62 @@ fn compiles_reports_errors_and_maps_between_source_and_pdf() {
     assert_eq!((error.file.as_str(), error.line), ("sections/proof.tex", 2));
     assert!(error.message.contains("Undefined control sequence"));
 }
+
+#[test]
+fn compiles_a_file_on_its_own_and_leaves_the_document_and_the_folder_as_they_were() {
+    let sidecars = [std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("sidecars")];
+    let Ok(engine) = pick_engine("auto", &sidecars) else {
+        eprintln!("skipped: no LaTeX engine on this machine");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let project = Project::create(&tmp.path().join("paper"), "paper", "article").unwrap();
+    let main = MAIN.replace(
+        r"\begin{document}",
+        "\\newcommand{\\own}{Own words}\n\\begin{document}",
+    );
+    project.write_file("main.tex", &main).unwrap();
+    project.write_file("sections/proof.tex", PROOF).unwrap();
+    project
+        .write_file("figures/small one.tex", "\\own, on a page.\n")
+        .unwrap();
+    let running = Arc::new(Mutex::new(None));
+    let quiet = |_: &[String]| ();
+
+    assert!(
+        compile::run(&project, engine.as_ref(), &running, &quiet)
+            .unwrap()
+            .ok
+    );
+    let document = std::fs::read(compile::pdf_path(&project)).unwrap();
+    let listed = |dir: &str| {
+        let mut names: Vec<_> = std::fs::read_dir(project.root.join(dir))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = (listed(""), listed("figures"));
+
+    let out = compile::run_alone(
+        &project,
+        "figures/small one.tex",
+        engine.as_ref(),
+        &running,
+        &quiet,
+    )
+    .unwrap();
+    assert!(out.ok && out.has_pdf, "{out:?}");
+    let pdf = compile::alone_pdf(&project, "figures/small one.tex").unwrap();
+    assert!(pdf.is_file() && pdf.starts_with(project.root.join(".emquad")));
+    assert_eq!(
+        std::fs::read(compile::pdf_path(&project)).unwrap(),
+        document
+    );
+    assert_eq!((listed(""), listed("figures")), before);
+    let drawn = compile::drawing(&project, "figures/small one.tex")
+        .unwrap()
+        .unwrap();
+    assert!(drawn.file.is_none() && !drawn.outdated);
+}
