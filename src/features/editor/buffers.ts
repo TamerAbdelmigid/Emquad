@@ -598,9 +598,10 @@ export const buffers = {
     if (!source && linkedIn(view.state)) view.dispatch({ effects: setLinked.of(null) });
     const outOfDate = path ? redrawWhenShown.delete(path) : false;
     if (path && visualOn && (outOfDate || drawingStale(view.state))) view.dispatch({ effects: redrawVisual.of(null) });
-    // The file as it was left, not from its top.
+    // The file as it was left; one not seen yet from its top, not from where the one before was.
     const left = path ? leftAt.get(path) : undefined;
     if (left) view.dispatch({ effects: left.view });
+    else view.scrollDOM.scrollTop = 0;
     if (state) view.focus();
   },
 

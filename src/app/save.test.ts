@@ -12,7 +12,7 @@ vi.mock("../ipc/api", async (original) => {
       return { text: disk.get(path)! };
     },
     fileWrite: async (path: string, text: string) => void disk.set(path, text),
-    fileAutosave: async (path: string, text: string, was: string) => {
+    fileSave: async (_root: string, path: string, text: string, was: string) => {
       const [now] = [disk.get(path)];
       await new Promise((r) => setTimeout(r, 5));
       if (now !== was) return false;

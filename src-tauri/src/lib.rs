@@ -43,7 +43,7 @@ macro_rules! handlers {
             commands::ui_state_save,
             commands::file_read,
             commands::file_write,
-            commands::file_autosave,
+            commands::file_save,
             commands::file_create,
             commands::file_rename,
             commands::file_delete,

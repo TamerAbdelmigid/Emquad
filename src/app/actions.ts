@@ -73,7 +73,7 @@ export function persistUi(): Promise<void> {
   const { active, layout, filesOpen, filesWidth, closedFolders, split, visual, pageView, pageZoom } = s;
   const places = Object.fromEntries(s.tabs.flatMap((t) => (buffers.placeOf(t.path) ? [[t.path, buffers.placeOf(t.path)!]] : [])));
   const state: Remembered = { tabs: s.tabs.map((t) => t.path), active, places, layout, filesOpen, filesWidth, closedFolders, split, visual, pageView, pageZoom };
-  return api.uiStateSave(JSON.stringify(state)).catch(() => {});
+  return api.uiStateSave(s.root, JSON.stringify(state)).catch(() => {});
 }
 
 /** Remember the window once it has been left alone a moment: for what changes with every key, such as the cursor. */
@@ -678,7 +678,8 @@ export function save(path: string | null = store().active, quietly = false): Pro
 
 /** Put a file on disk, or find out why not: whether what is on disk is now what the editor has. */
 async function writeOut(path: string, text: string, quietly: boolean): Promise<"written" | "theirs" | "not"> {
-  if (await api.fileAutosave(path, text, buffers.savedText(path) ?? "")) return "written";
+  const root = store().root ?? "";
+  if (await api.fileSave(root, path, text, buffers.savedText(path) ?? "")) return "written";
   // Taken away, or not text any more: there is nothing of another's to lose by writing.
   const theirs = (await api.fileRead(path).catch(() => null))?.text ?? null;
   if (theirs !== null && buffers.same(path, theirs)) {
@@ -693,7 +694,6 @@ async function writeOut(path: string, text: string, quietly: boolean): Promise<"
     return "not";
   }
   if (theirs !== null) {
-    const root = store().root;
     const keep = await choose(
       "Which version should be kept?",
       `Another program has changed ${path} since you opened it, and you have changes of your own. Saving yours replaces theirs. Taking theirs replaces yours; Undo (Ctrl+Z) brings yours back.`,

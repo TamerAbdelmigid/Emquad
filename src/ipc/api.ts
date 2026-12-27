@@ -93,12 +93,12 @@ export const api = {
   projectSetSpellcheck: (language: string) => invoke<ProjectInfo>("project_set_spellcheck", { language }),
   windowNew: () => invoke<void>("window_new"),
   enginesAvailable: () => invoke<Engines>("engines_available"),
-  uiStateSave: (json: string) => invoke<void>("ui_state_save", { json }),
+  uiStateSave: (root: string, json: string) => invoke<void>("ui_state_save", { root, json }),
 
   fileRead: (path: string) => invoke<FileContent>("file_read", { path }),
   fileWrite: (path: string, text: string) => invoke<void>("file_write", { path, text }),
-  /** Save a file as it is written in, only if it still holds `was`; whether it was saved. */
-  fileAutosave: (path: string, text: string, was: string) => invoke<boolean>("file_autosave", { path, text, was }),
+  /** Save a file of the project at `root`, only if it still holds `was`; whether it was saved. */
+  fileSave: (root: string, path: string, text: string, was: string) => invoke<boolean>("file_save", { root, path, text, was }),
   fileCreate: (path: string, isDir: boolean) => invoke<TreeNode[]>("file_create", { path, isDir }),
   fileRename: (from: string, to: string) => invoke<TreeNode[]>("file_rename", { from, to }),
   fileDelete: (path: string) => invoke<TreeNode[]>("file_delete", { path }),

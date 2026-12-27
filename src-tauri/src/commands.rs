@@ -291,6 +291,19 @@ fn current(session: &Session) -> Result<Project> {
         .ok_or_else(|| Error::app("no_project", "No project is open"))
 }
 
+/// The open project, when it is still the one the page means: `root`, as the page was given it.
+/// While another is being opened, what the page sends of the one before must not go to it.
+fn current_at(session: &Session, root: &str) -> Result<Project> {
+    let project = current(session)?;
+    if project.root.to_string_lossy() != root {
+        return Err(Error::app(
+            "project_closed",
+            "That project is no longer open",
+        ));
+    }
+    Ok(project)
+}
+
 fn activate(
     app: &AppHandle,
     window: &tauri::Window,
@@ -871,10 +884,15 @@ pub fn engines_available(state: State<AppState>) -> Engines {
 }
 
 #[tauri::command(async)]
-pub fn ui_state_save(window: tauri::Window, state: State<AppState>, json: String) -> Result<()> {
+pub fn ui_state_save(
+    window: tauri::Window,
+    state: State<AppState>,
+    root: String,
+    json: String,
+) -> Result<()> {
     let session = state.session(window.label());
     atomic_write(
-        &current(&session)?.data_dir().join("state.json"),
+        &current_at(&session, &root)?.data_dir().join("state.json"),
         json.as_bytes(),
     )
 }
@@ -903,18 +921,19 @@ pub fn file_write(
     Ok(())
 }
 
-/// Save a file as it is written in, only if it still holds `was`, what the app last read or
+/// Save a file of the project at `root`, only if it still holds `was`, what the app last read or
 /// saved: one another program has changed since is left as it is. Whether it was saved.
 #[tauri::command(async)]
-pub fn file_autosave(
+pub fn file_save(
     window: tauri::Window,
     state: State<AppState>,
+    root: String,
     path: String,
     text: String,
     was: String,
 ) -> Result<bool> {
     let session = state.session(window.label());
-    let project = current(&session)?;
+    let project = current_at(&session, &root)?;
     let written = project.write_if_unchanged(&path, &text, &was)?;
     if written {
         session.own_writes.record(&path, &project.resolve(&path)?);

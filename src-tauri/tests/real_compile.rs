@@ -135,7 +135,10 @@ fn compiles_a_file_on_its_own_and_leaves_the_document_and_the_folder_as_they_wer
     };
     let tmp = tempfile::tempdir().unwrap();
     let project = Project::create(&tmp.path().join("paper"), "paper", "article").unwrap();
-    let main = MAIN.replace(r"\begin{document}", "\\newcommand{\\own}{Own words}\n\\begin{document}");
+    let main = MAIN.replace(
+        r"\begin{document}",
+        "\\newcommand{\\own}{Own words}\n\\begin{document}",
+    );
     project.write_file("main.tex", &main).unwrap();
     project.write_file("sections/proof.tex", PROOF).unwrap();
     project
@@ -144,7 +147,11 @@ fn compiles_a_file_on_its_own_and_leaves_the_document_and_the_folder_as_they_wer
     let running = Arc::new(Mutex::new(None));
     let quiet = |_: &[String]| ();
 
-    assert!(compile::run(&project, engine.as_ref(), &running, &quiet).unwrap().ok);
+    assert!(
+        compile::run(&project, engine.as_ref(), &running, &quiet)
+            .unwrap()
+            .ok
+    );
     let document = std::fs::read(compile::pdf_path(&project)).unwrap();
     let listed = |dir: &str| {
         let mut names: Vec<_> = std::fs::read_dir(project.root.join(dir))
@@ -156,14 +163,24 @@ fn compiles_a_file_on_its_own_and_leaves_the_document_and_the_folder_as_they_wer
     };
     let before = (listed(""), listed("figures"));
 
-    let out =
-        compile::run_alone(&project, "figures/small one.tex", engine.as_ref(), &running, &quiet)
-            .unwrap();
+    let out = compile::run_alone(
+        &project,
+        "figures/small one.tex",
+        engine.as_ref(),
+        &running,
+        &quiet,
+    )
+    .unwrap();
     assert!(out.ok && out.has_pdf, "{out:?}");
     let pdf = compile::alone_pdf(&project, "figures/small one.tex").unwrap();
     assert!(pdf.is_file() && pdf.starts_with(project.root.join(".emquad")));
-    assert_eq!(std::fs::read(compile::pdf_path(&project)).unwrap(), document);
+    assert_eq!(
+        std::fs::read(compile::pdf_path(&project)).unwrap(),
+        document
+    );
     assert_eq!((listed(""), listed("figures")), before);
-    let drawn = compile::drawing(&project, "figures/small one.tex").unwrap().unwrap();
+    let drawn = compile::drawing(&project, "figures/small one.tex")
+        .unwrap()
+        .unwrap();
     assert!(drawn.file.is_none() && !drawn.outdated);
 }
