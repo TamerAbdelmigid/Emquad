@@ -199,7 +199,26 @@ pub trait Persist: Sized {
 
 impl Persist for tempfile::NamedTempFile {
     fn persist_at(self, dest: &Path) -> std::result::Result<(), (std::io::Error, Self)> {
-        self.persist(dest).map(drop).map_err(|e| (e.error, e.file))
+        match self.persist(dest) {
+            Ok(_) => Ok(()),
+            // Windows refuses to replace a file another program has open, such as one the
+            // compiler is reading, even when that program allows it. The standard library's
+            // rename asks in the way that does not: the reader keeps what it opened.
+            Err(e) if e.error.kind() == std::io::ErrorKind::PermissionDenied => {
+                // Kept first, which also makes it an ordinary file rather than a temporary one,
+                // which backup programs pass over.
+                let (file, path) = match e.file.keep() {
+                    Ok(kept) => kept,
+                    Err(kept) => return Err((e.error, kept.file)),
+                };
+                fs::rename(&path, dest).map_err(|_| {
+                    let path = tempfile::TempPath::try_from_path(path)
+                        .expect("the path of a temporary file is absolute");
+                    (e.error, Self::from_parts(file, path))
+                })
+            }
+            Err(e) => Err((e.error, e.file)),
+        }
     }
 }
 
@@ -629,7 +648,16 @@ impl Project {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(Error::Io(e)),
         }
-        atomic_write(&path, text.as_bytes())?;
+        atomic_write(&path, text.as_bytes()).map_err(|e| {
+            if fs::metadata(&path).is_ok_and(|m| m.permissions().readonly()) {
+                Error::app(
+                    "read_only",
+                    format!("{rel} is marked read-only, so it cannot be saved. Take the mark off in its Properties in File Explorer."),
+                )
+            } else {
+                e
+            }
+        })?;
         Ok(true)
     }
 
@@ -854,6 +882,67 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_another_program_is_reading_is_still_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.tex");
+        fs::write(&path, "before").unwrap();
+        let mut reader = fs::File::open(&path).unwrap();
+        atomic_write(&path, b"after").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"after");
+        // The reader goes on with what it opened, and nothing temporary is left.
+        let mut read = String::new();
+        std::io::Read::read_to_string(&mut reader, &mut read).unwrap();
+        assert_eq!(read, "before");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const TEMPORARY: u32 = 0x100;
+            assert_eq!(
+                fs::metadata(&path).unwrap().file_attributes() & TEMPORARY,
+                0
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_read_only_file_is_left_and_said_to_be_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = Project::create(&tmp.path().join("p"), "p", "article").unwrap();
+        p.write_file("a.tex", "one").unwrap();
+        let path = p.root.join("a.tex");
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions.clone()).unwrap();
+        let refused = p.write_if_unchanged("a.tex", "two", "one").unwrap_err();
+        assert_eq!(refused.code(), "read_only");
+        assert_eq!(fs::read(&path).unwrap(), b"one");
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&path, permissions).unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_file_held_so_that_nobody_may_replace_it_is_left_whole() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.tex");
+        fs::write(&path, "before").unwrap();
+        // As a program written in C opens a file: others may read it, not replace it.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        assert!(atomic_write(&path, b"after").is_err());
+        drop(held);
+        assert_eq!(fs::read(&path).unwrap(), b"before");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn saving_while_writing_never_writes_over_what_another_program_wrote() {

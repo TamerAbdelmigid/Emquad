@@ -1,8 +1,11 @@
 import type { PDFDocumentProxy, RenderTask, TextLayer } from "pdfjs-dist";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Icon, Menu } from "../../design/ui";
 import { openPdf, pdfLibrary } from "../../shared/pdf";
 import type { Highlight } from "../../state/store";
+import { FindBar, type Found, type SearchedPage } from "./FindBar";
+import { mark } from "./marks";
+import { type Match, type PageText, piecesOf } from "./pdfSearch";
 
 interface Props {
   /** Changes whenever there is a new PDF to load. */
@@ -21,6 +24,9 @@ interface Props {
   errors: number;
   warnings: number;
   highlight: Highlight | null;
+  /** The search box is open; another number each time it is asked for, 0 when it is shut. */
+  find: number;
+  onFind: (open: boolean) => void;
   onCompile: () => void;
   onCancel: () => void;
   onLogs: () => void;
@@ -223,11 +229,50 @@ export function Preview(p: Props) {
   const { onLink } = p;
   const onFollow = useCallback((link: { url?: string; dest?: unknown }) => (link.url ? onLink(link.url) : void follow(link.dest).catch(() => {})), [follow, onLink]);
 
+  const [found, setFound] = useState<Found | null>(null);
+  /** The page a search begins from: the one in view. */
+  const pageInView = useCallback(() => middle.current?.page ?? 1, []);
+  /** Bring a found place into view, moving nothing when it is there already. */
+  const showMatch = useCallback((match: Match, pages: SearchedPage[]) => {
+    const pane = stage.current;
+    const el = pane?.querySelector<HTMLElement>(`[data-page="${match.page}"]`);
+    const page = pages[match.page - 1];
+    const [first] = piecesOf(page, match);
+    if (!pane || !el || !first) return;
+    const box = page.boxes[first.piece];
+    const length = (page.starts[first.piece + 1] ?? page.text.length) - page.starts[first.piece];
+    const [r, view] = [el.getBoundingClientRect(), pane.getBoundingClientRect()];
+    const x = r.left - view.left + (box.x + (box.width * first.from) / Math.max(1, length)) * scaleNow.current;
+    const y = r.top - view.top + box.y * scaleNow.current;
+    if (y < 24 || y > pane.clientHeight - 48) pane.scrollTop += y - pane.clientHeight / 3;
+    if (x < 8 || x > pane.clientWidth - 80) pane.scrollLeft += x - pane.clientWidth / 3;
+  }, []);
+  /** Each page's own found places, the same list until the search changes. */
+  const marked = useMemo(() => {
+    const pages = new Map<number, Match[]>();
+    for (const m of found?.matches ?? []) pages.set(m.page, [...(pages.get(m.page) ?? []), m]);
+    return pages;
+  }, [found?.matches]);
+  const here = found?.matches[found.at] ?? null;
+  const closeFind = () => {
+    p.onFind(false);
+    stage.current?.focus({ preventScroll: true });
+  };
+
   /** The page number being typed. */
   const [typed, setTyped] = useState<string | null>(null);
 
   return (
-    <section className="mod pdf" aria-label="PDF preview">
+    <section
+      className="mod pdf"
+      aria-label="PDF preview"
+      onKeyDown={(e) => {
+        if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "f") return;
+        e.preventDefault();
+        e.stopPropagation();
+        p.onFind(true);
+      }}
+    >
       <div className="phead">
         <button className="ib" aria-label="Go to this place in the PDF" title="Go to this place in the PDF (Ctrl+Alt+J)" onClick={p.onJumpToPdf}>
           <Icon name="right" />
@@ -257,6 +302,16 @@ export function Preview(p: Props) {
         )}
         <button className="ib" aria-label="Save a copy of the PDF" title="Save a copy of the PDF" disabled={!doc} onClick={p.onSavePdf}>
           <Icon name="down" />
+        </button>
+        <button
+          className="ib"
+          aria-label="Find in the PDF"
+          title="Find in the PDF (Ctrl+F, once you have clicked in it)"
+          aria-expanded={p.find > 0}
+          disabled={!doc}
+          onClick={() => (p.find ? closeFind() : p.onFind(true))}
+        >
+          <Icon name="search" />
         </button>
         <div className="r">
           <button className="ib" aria-label="Previous page" disabled={current <= 1} onClick={() => goTo(current - 1)}>
@@ -303,6 +358,7 @@ export function Preview(p: Props) {
           />
         </div>
       </div>
+      {p.find > 0 && <FindBar doc={doc} asked={p.find} page={pageInView} onFound={setFound} onShow={showMatch} onClose={closeFind} />}
       {p.alone && (
         <div className="pstrip">
           <span title={p.alone}>
@@ -329,7 +385,7 @@ export function Preview(p: Props) {
         </div>
       )}
       <div className="ruler" aria-hidden="true" />
-      <div className="stage" ref={stage} onScroll={onScroll}>
+      <div className="stage" ref={stage} onScroll={onScroll} tabIndex={0} role="region" aria-label="Pages of the PDF">
         {!doc && (
           <div className="pdf-empty">
             <p>{p.compiling ? "Compiling…" : "No PDF yet."}</p>
@@ -347,6 +403,9 @@ export function Preview(p: Props) {
               size={size}
               scale={scale}
               highlight={p.highlight?.page === i + 1 ? p.highlight : null}
+              text={found?.pages[i] ?? null}
+              found={marked.get(i + 1) ?? NONE}
+              here={here?.page === i + 1 ? here : null}
               onJump={p.onJumpToSource}
               onFollow={onFollow}
             />
@@ -356,12 +415,18 @@ export function Preview(p: Props) {
   );
 }
 
+const NONE: Match[] = [];
+
 function Page(p: {
   doc: PDFDocumentProxy;
   number: number;
   size: PageSize;
   scale: number;
   highlight: Highlight | null;
+  /** The page's text and the places found in it, while it is searched. */
+  text: PageText | null;
+  found: Match[];
+  here: Match | null;
   onJump: (page: number, x: number, y: number) => void;
   onFollow: (link: { url?: string; dest?: unknown }) => void;
 }) {
@@ -369,6 +434,8 @@ function Page(p: {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [visible, setVisible] = useState(false);
   const words = useRef<HTMLDivElement>(null);
+  /** The pieces of text laid over the page, once they all are. */
+  const [pieces, setPieces] = useState<HTMLElement[] | null>(null);
   const [links, setLinks] = useState<{ box: number[]; url?: string; dest?: unknown; name: string }[]>([]);
 
   useEffect(() => {
@@ -429,6 +496,7 @@ function Page(p: {
       const viewport = page.getViewport({ scale: 1 });
       drawn = new pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: layer, viewport });
       await drawn.render();
+      if (!stale) setPieces(drawn.textDivs);
       const notes: { subtype?: string; rect?: number[]; url?: string; dest?: unknown }[] = await page.getAnnotations();
       if (stale) return;
       setLinks(
@@ -447,9 +515,28 @@ function Page(p: {
       stale = true;
       drawn?.cancel();
       layer.replaceChildren();
+      setPieces(null);
       setLinks([]);
     };
   }, [visible, p.doc, p.number]);
+
+  const { text, found, here } = p;
+  useEffect(() => {
+    if (!pieces || !text) return;
+    const ranges = (match: Match) =>
+      piecesOf(text, match).flatMap(({ piece, from, to }) => {
+        const node = pieces[piece]?.firstChild;
+        // A line's end is part of the text searched, not of the piece.
+        const end = Math.min(to, node?.textContent?.length ?? 0);
+        if (!node || end <= from) return [];
+        const range = document.createRange();
+        range.setStart(node, from);
+        range.setEnd(node, end);
+        return [range];
+      });
+    const off = [mark("pdf-found", found.flatMap(ranges)), mark("pdf-found-here", here ? ranges(here) : [])];
+    return () => off.forEach((take) => take());
+  }, [pieces, text, found, here]);
 
   const h = p.highlight;
   return (

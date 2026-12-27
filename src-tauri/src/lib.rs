@@ -11,6 +11,7 @@ pub mod lsp;
 pub mod packages;
 pub mod pandoc;
 pub mod pdfnotes;
+pub mod problems;
 pub mod project;
 pub mod review;
 pub mod settings;
@@ -30,6 +31,8 @@ macro_rules! handlers {
             commands::settings_get,
             commands::settings_update,
             commands::startup_file,
+            commands::problem_record,
+            commands::problems_recent,
             commands::project_create,
             commands::project_open,
             commands::project_close,
@@ -76,6 +79,7 @@ macro_rules! handlers {
             commands::review_finish,
             commands::review_cancel,
             commands::lsp_send,
+            commands::lsp_restart,
             commands::packages_info,
             commands::comments_list,
             commands::comment_add,
@@ -152,6 +156,7 @@ pub fn run() {
         .setup(|app| {
             let config_dir = e2e::config_dir().unwrap_or(app.path().app_config_dir()?);
             std::fs::create_dir_all(&config_dir)?;
+            problems::record_panics(config_dir.clone());
             // Double-clicking a bundle starts the app with its path as the first argument.
             let startup_file = std::env::args()
                 .nth(1)
@@ -176,7 +181,12 @@ pub fn run() {
             e2e::on_page_load(webview, payload);
         });
     #[cfg(any(debug_assertions, feature = "e2e"))]
-    let builder = builder.invoke_handler(handlers!(e2e::e2e_log, e2e::e2e_exit, e2e::e2e_focus));
+    let builder = builder.invoke_handler(handlers!(
+        e2e::e2e_log,
+        e2e::e2e_exit,
+        e2e::e2e_focus,
+        e2e::e2e_stop_server
+    ));
     #[cfg(not(any(debug_assertions, feature = "e2e")))]
     let builder = builder.invoke_handler(handlers!());
     builder

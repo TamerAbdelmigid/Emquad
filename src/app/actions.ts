@@ -16,17 +16,20 @@ import { changesOnPage } from "../features/editor/trackChanges";
 import { bodyProblem, commandProblem, compiledLines, defineCommand, myCommands, packagesExplained, replaceable } from "../features/editor/bridge";
 import { openPdf } from "../shared/pdf";
 import { countWords } from "../features/editor/spellModel";
+import type { EditorView } from "@codemirror/view";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { BuildOutput, Diagnostic, PdfRect } from "../ipc/api";
 import type { TreeNode } from "../ipc/bindings/TreeNode";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { buffers } from "../features/editor/buffers";
-import { startLsp, stopLsp } from "../features/editor/lsp";
+import { lspActive, nameAt, renameEdits, tellServer } from "../features/editor/lsp";
+import { type ServerEdit, changesFor, definesCommand, nameProblem, usesLeft, withChanges } from "../features/editor/rename";
 import { loadSpelling } from "../features/editor/spell";
 import { type Comment, type OpenedProject, WORKING, api, errorOf } from "../ipc/api";
 import { choose, confirm, pick, prompt, store } from "../state/store";
 import type { Layout } from "../state/store";
 import { coalesced } from "./coalesced";
+import { serverFor, serverStops } from "./languageServer";
 import { setMacros } from "../features/editor/inlineTex";
 import { ownMacros, settingsFiles } from "../features/editor/ownMacros";
 import { type BlockPicture } from "../features/editor/visual";
@@ -82,7 +85,10 @@ export function persistSoon() {
   persistTimer = window.setTimeout(() => void persistUi(), 1500);
 }
 
-async function enter(opened: OpenedProject) {
+async function enter(opening: Promise<OpenedProject>) {
+  // A server that stops while its project is still being opened has to be started again too.
+  const stopsBefore = serverStops();
+  const opened = await opening;
   // Each project keeps versions while writing on its own clock.
   lastKeptAsked = 0;
   window.clearTimeout(persistTimer);
@@ -93,9 +99,7 @@ async function enter(opened: OpenedProject) {
   buffers.picturesChanged();
   setComments([]);
   // The language server is set up before any file opens, so each file's editor connects to it.
-  if (opened.languageServer) startLsp(opened.root, (message) => void api.lspSend(message).catch(() => {}));
-  else stopLsp();
-  store().set({ languageServer: opened.languageServer });
+  serverFor(opened.languageServer ? opened.root : null, stopsBefore);
   store().set({
     root: opened.root,
     info: opened.info,
@@ -107,6 +111,7 @@ async function enter(opened: OpenedProject) {
     log: [],
     view: "editor",
     highlight: null,
+    pdfFind: 0,
     pendingReviews: 0,
     focusBundle: null,
     settings: await api.settingsGet(),
@@ -160,7 +165,7 @@ async function enter(opened: OpenedProject) {
 export const openProject = async (dir: string) => {
   if (!(await saveAll())) return;
   await persistUi();
-  await guard(async () => enter(await api.projectOpen(dir)));
+  await guard(async () => enter(api.projectOpen(dir)));
 };
 
 export async function chooseAndOpenProject() {
@@ -173,7 +178,7 @@ export async function createProject(name: string, template: string) {
   if (typeof parent !== "string") return;
   if (!(await saveAll())) return;
   await guard(async () => {
-    await enter(await api.projectCreate(parent, name, template));
+    await enter(api.projectCreate(parent, name, template));
     store().set({ dialog: null });
   });
 }
@@ -184,8 +189,26 @@ export async function createProject(name: string, template: string) {
  */
 export async function mayCloseWindow(): Promise<boolean> {
   await persistUi();
+  // A compile goes with its window, and may be holding the files.
+  if (store().compiling && store().tabs.some((t) => t.dirty)) await api.compileCancel().catch(() => {});
   if (await saveAll().catch(() => false)) return true;
   return confirm("Close without saving?", "Some changes could not be saved, and will be lost if this window closes.", "Close anyway", true);
+}
+
+/** Where the project to open again is kept while the page loads anew. */
+const REOPEN = "emquad-reopen";
+
+/** Open `project` once the page has been loaded again, or stay at the start screen. */
+export function reopenAfterReload(project: string | null) {
+  if (project) sessionStorage.setItem(REOPEN, project);
+  else sessionStorage.removeItem(REOPEN);
+}
+
+/** Open the project the page was loaded again for, if it was: once. */
+export async function reopenProject() {
+  const project = sessionStorage.getItem(REOPEN);
+  sessionStorage.removeItem(REOPEN);
+  if (project) await openProject(project);
 }
 
 export async function closeProject() {
@@ -194,7 +217,7 @@ export async function closeProject() {
   await api.projectClose();
   buffers.closeAll();
   setComments([]);
-  stopLsp();
+  serverFor(null);
   store().set({ root: null, info: null, tree: [], tabs: [], active: null, view: "start", settings: await api.settingsGet() });
   void applySpelling();
 }
@@ -643,6 +666,11 @@ const changedElsewhere = new Set<string>();
 const closing = new Set<string>();
 /** How long after the last change a file is saved by itself. */
 const AUTOSAVE_AFTER = 2000;
+/** How long saving by itself waits for a compile. One can go on for ever, and what is written meanwhile must not. */
+const WAIT_FOR_COMPILE = 30_000;
+let compileBegan = 0;
+/** Whether the user was told that this compile keeps a file from being saved. */
+let toldOfHold = false;
 /** The projects being exported, once for each export under way. */
 const exporting: string[] = [];
 let autosaveTimer = 0;
@@ -656,9 +684,10 @@ export function autosaveSoon() {
 async function autosave() {
   const s = store();
   if (!s.root || !s.settings?.autosave) return;
-  // The compiler has the files open, and a bundle is refused when a file changes while it is
-  // checked: they are saved once that is done.
-  if (s.compiling || exporting.includes(s.root)) return autosaveSoon();
+  // The compiler is reading the files, and a bundle is refused when a file changes while it is
+  // checked: they are saved once that is done, or once a compile has gone on for long.
+  const compiling = s.compiling && Date.now() - compileBegan < WAIT_FOR_COMPILE;
+  if (compiling || exporting.includes(s.root)) return autosaveSoon();
   for (const { path } of s.tabs.filter((t) => t.dirty)) {
     if (closing.has(path) || changedElsewhere.has(path)) continue;
     // An export may have begun while the file before this one was saved.
@@ -721,7 +750,12 @@ async function saveNow(path: string | null, quietly: boolean): Promise<boolean> 
   if (text === undefined) return true;
   const root = store().root;
   const done = await guard(async () => {
-    const wrote = await writeOut(path, text, quietly);
+    const wrote = await writeOut(path, text, quietly).catch((e: unknown) => {
+      // Refused, or in use: anything else, such as a full disk, is told as it is.
+      if (!store().compiling || !/os error (5|32)\b/.test(errorOf(e).message)) throw e;
+      return "held" as const;
+    });
+    if (wrote === "held") return heldByCompile(quietly);
     // One left alone by itself is no reason to leave the others.
     if (wrote === "not") return quietly;
     changedElsewhere.delete(path);
@@ -757,10 +791,29 @@ async function saveNow(path: string | null, quietly: boolean): Promise<boolean> 
   return done === true;
 }
 
+/**
+ * The compiler has a file open in a way that keeps it from being written, as latexmk's do: say so
+ * once, with the way out, and try again until the compile ends.
+ */
+function heldByCompile(quietly: boolean): false {
+  if (!quietly || !toldOfHold) {
+    toldOfHold = true;
+    store().notify("The compile is still running and is using your files, so your changes cannot be saved until it ends.", true, {
+      label: "Stop compiling",
+      run: () => void api.compileCancel(),
+    });
+  }
+  autosaveSoon();
+  return false;
+}
+
 export async function saveAll(): Promise<boolean> {
   for (const tab of store().tabs.filter((t) => t.dirty)) {
     if (!(await save(tab.path))) return false;
   }
+  // A name being changed in several files is written whole before anything else, such as going to
+  // another project, which would leave it half done.
+  await saving;
   return true;
 }
 
@@ -854,6 +907,124 @@ export async function setMainFile(path: string) {
   await guard(async () => store().set({ info: await api.projectSetMain(path) }));
   // Which files the document reads goes by it.
   void refreshIndex();
+}
+
+/**
+ * Rename the label, citation key or command at the cursor in every file of the document. All of
+ * it is worked out and checked against the files before any is changed, so that it is done
+ * everywhere or nowhere.
+ */
+export async function renameEverywhere(view: EditorView) {
+  const { root, active } = store();
+  if (!root || !active) return;
+  if (!lspActive()) return store().notify("Renaming everywhere needs texlab, the LaTeX language server, which is not running.", true);
+  await guard(async () => {
+    const found = await nameAt(view);
+    if (!found) return store().notify("Put the cursor in the name of a label, a reference, a citation or a command to rename it.");
+    const was = found.name;
+    const name = (await prompt("Rename everywhere", was, "Rename", "It is changed in every file of the document that uses it."))?.trim();
+    if (!name || name === was) return;
+    const problem = nameProblem(name, found.command);
+    if (problem) return store().notify(problem, true);
+    const { labels, citeKeys } = store().index;
+    const kind = found.command ? "command" : labels.includes(was) === citeKeys.includes(was) ? "name" : labels.includes(was) ? "label" : "key";
+    const taken = found.command
+      ? commandProblem(name.replace(/@/g, ""), await mainText()) !== null
+      : [labels, citeKeys].some((all) => all.includes(was) && all.includes(name));
+    if (taken) {
+      const sure = await confirm("Use a name that is taken?", `There is already a ${found.command ? "\\" : ""}${name}. LaTeX could no longer tell the two apart, and renaming it back would rename both.`, "Rename anyway", true);
+      if (!sure) return;
+    }
+    // The server answers for the files as they are on disk, but for the one on screen.
+    if (!(await saveAll())) return;
+    const moved = () => store().root !== root || store().active !== active || buffers.text(active)?.slice(found.from, found.to) !== was;
+    if (moved()) return store().notify("The text changed meanwhile, so nothing was renamed. Try again.", true);
+    for (const { path } of store().tabs) if (path !== active) tellServer(path, buffers.text(path) ?? "");
+
+    const files: Renamed[] = [];
+    for (const { path, edits } of await renameEdits(view, found.from, name)) {
+      if (path === null) throw new Error(`${was} is also used in a file outside the project, which Emquad does not change. Nothing was renamed.`);
+      const open = buffers.has(path);
+      const text = open ? buffers.text(path)! : (await api.fileRead(path)).text;
+      if (text === null) throw new Error(`${path} uses ${was}, but is not saved as UTF-8 text, so Emquad cannot change it. Nothing was renamed.`);
+      const changes = changesFor(text, edits, was);
+      if (!changes) throw new Error(`${path} has changed since the language server read it. Nothing was renamed; try again in a moment.`);
+      files.push({ path, open, text, edits, places: changes.length, was: open ? (buffers.savedText(path) ?? text) : text, now: withChanges(text, changes) });
+    }
+    if (!files.length) return store().notify(`${was} is not used anywhere the language server knows of, so nothing was renamed.`);
+    if (found.command && !files.some((f) => definesCommand(f.text, was))) {
+      return store().notify(`\\${was} is not defined in this project, so giving it another name would leave LaTeX without it. Nothing was renamed.`, true);
+    }
+
+    const closed = files.filter((f) => !f.open);
+    // Undo reaches the open files only.
+    if (closed.length) await api.historySnapshot(`Before renaming ${was} to ${name}`);
+    // In turn with the saves, so that none finds a file half way through.
+    const writing = saving.then(() => writeRenamed(root, files, was));
+    saving = writing.catch(() => {});
+    const failed = await writing;
+    if (failed) return store().notify(failed, true);
+    for (const f of closed) tellServer(f.path, f.now);
+    // On disk already: this records what goes with a save, such as where comments are now.
+    for (const f of files) if (f.open) await save(f.path);
+    // One opened just now may have been read before it was written.
+    await filesChangedOnDisk(closed.map((f) => f.path));
+    void refreshIndex();
+
+    const left: { path: string; line: number }[] = [];
+    for (const path of projectFiles().filter((p) => /\.(tex|ltx|tikz|sty|cls|bib)$/i.test(p))) {
+      const text = buffers.text(path) ?? (await api.fileRead(path).catch(() => null))?.text ?? "";
+      left.push(...usesLeft(text, was, kind).map((line) => ({ path, line })));
+    }
+    const count = (n: number) => `${n} ${n === 1 ? "place" : "places"}`;
+    const places = files.reduce((n, f) => n + f.places, 0);
+    const done = `Renamed ${was} to ${name} in ${count(places)}, in ${files.length === 1 ? files[0].path : `${files.length} files`}.${closed.length ? " History has the project from before." : ""}`;
+    if (!left.length) return store().notify(done);
+    const [first] = left;
+    store().notify(`${done} The old name is still in ${count(left.length)} the language server does not follow, the first in ${first.path}, line ${first.line}. Change ${left.length === 1 ? "it" : "them"} by hand.`, true, {
+      label: "Go to it",
+      run: () => void openFile(first.path, first.line),
+    });
+  });
+}
+
+/** A file a name is being changed in. */
+interface Renamed {
+  path: string;
+  open: boolean;
+  text: string;
+  edits: ServerEdit[];
+  places: number;
+  /** What is on disk before and after. */
+  was: string;
+  now: string;
+}
+
+/**
+ * Write a renamed name's files and change those open in the editor, all or none: what went wrong,
+ * or null when it is done.
+ */
+async function writeRenamed(root: string, files: Renamed[], name: string): Promise<string | null> {
+  const written: Renamed[] = [];
+  try {
+    for (const f of files) {
+      if (!(await api.fileSave(root, f.path, f.now, f.was))) throw new Error(`${f.path} was changed by another program meanwhile.`);
+      written.push(f);
+    }
+    // Nothing is waited for from here to the end, so nothing can be typed in between.
+    const shown = files.filter((f) => store().root === root && buffers.has(f.path) && !(!f.open && buffers.same(f.path, f.now)));
+    if (shown.some((f) => !buffers.same(f.path, f.text))) throw new Error("The text changed meanwhile.");
+    for (const f of shown) {
+      const changes = changesFor(buffers.text(f.path)!, f.edits, name) ?? [];
+      buffers.markSaved(f.path, f.now);
+      buffers.change(f.path, changes);
+    }
+    return null;
+  } catch (e) {
+    const stuck: string[] = [];
+    for (const f of written) if (!(await api.fileSave(root, f.path, f.was, f.now).catch(() => false))) stuck.push(f.path);
+    return `${errorOf(e).message} ${stuck.length ? `The new name could not be taken back out of ${stuck.join(", ")}.` : "Nothing was renamed; try again."}`;
+  }
 }
 
 /** Files changed outside the app: reload clean buffers, leave edited ones alone. */
@@ -950,6 +1121,7 @@ async function compileNow(newest: () => boolean, follow: boolean, alone: string 
     return;
   }
   store().set({ compiling: true, log: [] });
+  [compileBegan, toldOfHold] = [Date.now(), false];
   // What each open file says as this compile reads it, to tell later whether its pages still fit it.
   const read = new Map(store().tabs.map((t) => [t.path, buffers.text(t.path) ?? ""]));
   const out = await guard(() => api.compileRun(alone));
@@ -1105,6 +1277,28 @@ export async function openLink(url: string) {
   if (await confirm("Open this link?", url, "Open")) await guard(() => api.linkOpen(url));
 }
 
+const HOME = "https://github.com/TamerAbdelmigid/Emquad";
+
+/** Open one of Emquad's own pages in the browser. The app itself never goes there. */
+export async function openWeb(page: "guide" | "releases" | "report") {
+  await guard(async () => {
+    const pages = {
+      guide: `${HOME}/blob/main/docs/user-guide.md`,
+      releases: `${HOME}/releases/latest`,
+      report: `${HOME}/issues/new?body=Emquad%20${await api.appVersion()}`,
+    };
+    await api.linkOpen(pages[page]);
+  });
+}
+
+let findsAsked = 0;
+
+/** Open the PDF panel's search box, or go back to it when it is open. */
+export function findInPdf() {
+  const { layout } = store();
+  store().set({ pdfFind: ++findsAsked, layout: layout === "editor" ? "split" : layout });
+}
+
 export async function jumpToPdf() {
   const s = store();
   if (!s.active) return;
@@ -1191,7 +1385,7 @@ export async function importBundle(path?: string) {
     const from = info.manifest.author.name;
     if (!info.matchesOpenProject && info.knownPath) {
       if (!(await saveAll())) return;
-      await enter(await api.projectOpen(info.knownPath));
+      await enter(api.projectOpen(info.knownPath));
     } else if (!info.matchesOpenProject) {
       const ok = await confirm(
         `Open “${info.manifest.project.name}” from ${from}?`,
@@ -1202,7 +1396,7 @@ export async function importBundle(path?: string) {
       const parent = await openDialog({ directory: true, title: "Choose where to put the project" });
       if (typeof parent !== "string") return;
       if (!(await saveAll())) return;
-      await enter(await api.bundleImportNew(picked, parent));
+      await enter(api.bundleImportNew(picked, parent));
       store().notify(`Opened ${info.manifest.project.name} from ${from}`);
       return;
     }
@@ -1265,8 +1459,9 @@ export async function openWordFile() {
   if (!(await saveAll())) return;
   await guard(async () => {
     store().notify("Turning the Word file into LaTeX…");
-    const made = await api.wordImport(source, parent);
-    await enter(made.opened);
+    const importing = api.wordImport(source, parent);
+    await enter(importing.then((m) => m.opened));
+    const made = await importing;
     const pictures = projectFiles().some((p) => p.startsWith("media/"));
     const parts = ["Opened the Word file as a new project."];
     if (pictures) parts.push("Its pictures are in the media folder.");

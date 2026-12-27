@@ -129,6 +129,11 @@ impl Server {
         })
     }
 
+    /// The server's process id.
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     /// Queue a message for the server. Returns at once.
     pub fn send(&self, message: &str) -> Result<()> {
         trace("->", message);

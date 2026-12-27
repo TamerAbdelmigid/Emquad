@@ -20,6 +20,7 @@ import {
   makeCommand,
   myCommandsNow,
   openFile,
+  openWeb,
   packagesNow,
   projectFiles,
   selectedSource,
@@ -77,6 +78,8 @@ const SHORTCUTS: [string, string][] = [
   ["Go to the source", "Double-click in the PDF"],
   ["Find and replace", "Ctrl+F"],
   ["Search the project", "Ctrl+Shift+F"],
+  ["Find in the PDF, with the keyboard in it", "Ctrl+F"],
+  ["In the PDF's search: next or previous place", "Enter, Shift+Enter"],
   ["Comment on the selected text", "Ctrl+Alt+M"],
   ["In the page view: show the paragraph as LaTeX, or draw it again", "Ctrl+/"],
   ["Subscript, superscript", "Ctrl+=, Ctrl+Shift+="],
@@ -95,7 +98,7 @@ const SHORTCUTS: [string, string][] = [
   ["Correct the misspelled word at the cursor", "Ctrl+."],
   ["Go to definition (with texlab)", "F12"],
   ["Find references (with texlab)", "Shift+F12"],
-  ["Rename a label or command (with texlab)", "F2"],
+  ["Rename a label, citation or command everywhere (with texlab)", "F2"],
   ["Leave the editor with the keyboard", "Esc, then Tab"],
   ["Show or hide the file panel", "Ctrl+Shift+B"],
   ["Save snapshot", "Ctrl+Shift+S"],
@@ -126,6 +129,7 @@ export function Dialogs() {
       {dialog === "packages" && <PackagesDialog onClose={close} />}
       {dialog === "myCommands" && <MyCommandsDialog onClose={close} />}
       {dialog === "picture" && <PictureDialog onClose={close} />}
+      {dialog === "about" && <AboutDialog onClose={close} />}
       {dialog === "shortcuts" && (
         <Dialog title="Keyboard shortcuts" onClose={close}>
           <dl className="keys">
@@ -150,7 +154,7 @@ export function Dialogs() {
   );
 }
 
-function AskDialog() {
+export function AskDialog() {
   const ask = useStore((s) => s.ask)!;
   const set = useStore((s) => s.set);
   const [value, setValue] = useState(ask.value ?? "");
@@ -869,6 +873,58 @@ function LogsDialog({ onClose }: { onClose: () => void }) {
           {raw ? "Hide" : "Show"} full compiler output
         </button>
         <button className="btn go" onClick={onClose}>
+          Close
+        </button>
+      </div>
+    </Dialog>
+  );
+}
+
+/** Which version this is, where to go for help, and what has gone wrong, to send with a report. */
+function AboutDialog({ onClose }: { onClose: () => void }) {
+  const [version, setVersion] = useState("");
+  const [problems, setProblems] = useState("");
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    void guard(async () => {
+      setVersion(await api.appVersion());
+      setProblems(await api.problemsRecent());
+    });
+  }, []);
+  const copy = () =>
+    guard(async () => {
+      await navigator.clipboard.writeText(problems);
+      setCopied(true);
+    });
+  return (
+    <Dialog title={`Emquad ${version}`} intro="Emquad never goes online to look for a newer version. These pages open in your browser." onClose={onClose}>
+      <div className="about-links">
+        <button className="btn" onClick={() => void openWeb("guide")}>
+          User guide
+        </button>
+        <button className="btn" onClick={() => void openWeb("releases")}>
+          Newest version
+        </button>
+        <button className="btn" onClick={() => void openWeb("report")}>
+          Report a problem
+        </button>
+      </div>
+      {problems ? (
+        <details className="diag-notes">
+          <summary>What went wrong lately, to paste into a report</summary>
+          <p>This is kept on this computer only. Read it before you send it: it can name your files or quote a few words of them.</p>
+          <pre className="rawlog" tabIndex={0}>
+            {problems}
+          </pre>
+          <button className="btn" onClick={() => void copy()}>
+            {copied ? "Copied" : "Copy"}
+          </button>
+        </details>
+      ) : (
+        <p>Emquad has not recorded any problem on this computer.</p>
+      )}
+      <div className="end">
+        <button className="btn go" data-first onClick={onClose}>
           Close
         </button>
       </div>

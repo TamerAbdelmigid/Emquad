@@ -1,4 +1,5 @@
 // Typed wrappers over the Rust command surface. Payload types are generated from Rust (./bindings).
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import type { BuildOutput } from "./bindings/BuildOutput";
 import type { BundleInfo } from "./bindings/BundleInfo";
@@ -78,6 +79,10 @@ export const api = {
     invoke<Settings>("settings_update", patch),
   dictionaryAdd: (word: string) => invoke<Settings>("dictionary_add", { word }),
   dictionaryRemove: (word: string) => invoke<Settings>("dictionary_remove", { word }),
+  appVersion: () => getVersion(),
+  /** Write down something that went wrong, in the record kept on this computer. */
+  problemRecord: (what: string) => invoke<void>("problem_record", { what }),
+  problemsRecent: () => invoke<string>("problems_recent"),
   startupFile: () => invoke<string | null>("startup_file"),
 
   projectCreate: (parentDir: string, name: string, template: string) =>
@@ -126,7 +131,7 @@ export const api = {
   compileCancel: () => invoke<void>("compile_cancel"),
   /** What picture there is of what a `.tex` file draws. */
   drawingFind: (path: string) => invoke<Drawing | null>("drawing_find", { path }),
-  /** Open a web or mail address from the PDF in the browser or mail program. */
+  /** Open a web or mail address in the browser or mail program. */
   linkOpen: (url: string) => invoke<void>("link_open", { url }),
   pdfRead: (alone: string | null = null) => invoke<ArrayBuffer>("pdf_read", { alone }),
   pdfSave: (dest: string, alone: string | null = null) => invoke<void>("pdf_save", { dest, alone }),
@@ -181,5 +186,7 @@ export const api = {
     invoke<Review>("review_edit", { bundleId, itemId, text }),
   reviewFinish: (bundleId: string) => invoke<string>("review_finish", { bundleId }),
   lspSend: (message: string) => invoke<void>("lsp_send", { message }),
+  /** Start the language server again for the project at `root`; whether it is running. */
+  lspRestart: (root: string) => invoke<boolean>("lsp_restart", { root }),
   reviewCancel: (bundleId: string) => invoke<void>("review_cancel", { bundleId }),
 };

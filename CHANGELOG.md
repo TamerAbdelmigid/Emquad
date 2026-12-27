@@ -4,6 +4,18 @@ Each completed change set gets one numbered, dated section here before it lands 
 
 Versions 0.1.0 to 0.8.0 were numbered when this file was started, one for each change set that had landed; until then every file said 0.1.0.
 
+## 0.22.0 - 2026-12-27
+
+You can search the PDF and rename a label in every file, and your text stays safe when something goes wrong.
+
+- **Search the PDF** with the magnifier at the top of its panel, or Ctrl+F once you have clicked in it. Every place is marked and counted; Enter goes to the next one. It finds a word that is cut in two at the end of a line, and quotes and dashes as you type them.
+- **F2 renames a label, citation key or command in every file of the document**, not only the one on screen. It is done everywhere or nowhere, and when files that are not open change, History keeps the project from before. If the old name is still used somewhere texlab does not look, such as in `\nameref`, Emquad says where.
+- If the window cannot be drawn because of a fault in Emquad, it no longer goes blank. It says so, saves your text, and opens the project again.
+- What you type during a long compile is saved after half a minute, even if the compile never ends. Before, nothing was saved by itself until it did. If the compiler holds a file so that it cannot be saved, Emquad says so and offers **Stop compiling**.
+- Saving a file that is marked read-only says so, instead of "Access is denied".
+- **Help ▸ About Emquad** shows which version you have, with buttons for the user guide, the newest version and reporting a problem. They open in your browser; Emquad itself still never goes online for them. It also shows a record of what went wrong lately, kept only on your computer, to paste into a report.
+- texlab, which gives the richer completion, starts again by itself when it stops.
+
 ## 0.21.1 - 2026-12-27
 
 You can keep writing while a bundle is exported.

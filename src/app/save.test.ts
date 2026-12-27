@@ -8,6 +8,9 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => null, save: asyn
 /** Ends the export under way, as the backend does when the bundle is made. */
 let finishExport: () => void = () => {};
 const disk = new Map<string, string>();
+/** Set while the compiler holds the files so that they cannot be written. */
+let held = false;
+let endCompile: () => void = () => {};
 vi.mock("../ipc/api", async (original) => {
   const real = await original<typeof import("../ipc/api")>();
   const fake: Record<string, unknown> = {
@@ -16,8 +19,11 @@ vi.mock("../ipc/api", async (original) => {
       return { text: disk.get(path)! };
     },
     fileWrite: async (path: string, text: string) => void disk.set(path, text),
+    compileRun: () => new Promise<null>((done) => (endCompile = () => done(null))),
+    compileCancel: async () => endCompile(),
     bundleExport: () => new Promise<void>((done) => (finishExport = done)),
     fileSave: async (_root: string, path: string, text: string, was: string) => {
+      if (held) throw { code: "io", message: "Access is denied. (os error 5)" };
       const [now] = [disk.get(path)];
       await new Promise((r) => setTimeout(r, 5));
       if (now !== was) return false;
@@ -29,7 +35,7 @@ vi.mock("../ipc/api", async (original) => {
   return { ...real, api: new Proxy(fake, { get: (all, name: string) => all[name] ?? (async () => null) }) };
 });
 
-const { autosaveSoon, closeTab, exportBundle, filesChangedOnDisk, save, saveAll } = await import("./actions");
+const { autosaveSoon, closeTab, compile, exportBundle, filesChangedOnDisk, mayCloseWindow, save, saveAll } = await import("./actions");
 const { buffers } = await import("../features/editor/buffers");
 const { store } = await import("../state/store");
 
@@ -145,6 +151,38 @@ describe("saving", () => {
       await vi.advanceTimersByTimeAsync(3000);
       expect([disk.get(PATH), dirty()]).toEqual(["yxone\n", false]);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("saves what is typed during a compile that goes on and on, once it has waited a while", async () => {
+    vi.useFakeTimers();
+    try {
+      store().set({ settings: { autosave: true } as never, info: { name: "p" } as never, toast: null });
+      const compiled = compile({ alone: null });
+      await vi.advanceTimersByTimeAsync(100);
+      type("x");
+      autosaveSoon();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect([disk.get(PATH), store().compiling]).toEqual(["one\n", true]);
+      // The compiler has the file open in a way that lets nobody write it: said once, and tried again.
+      held = true;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect([disk.get(PATH), dirty(), store().toast?.action?.label]).toEqual(["one\n", true, "Stop compiling"]);
+      store().set({ toast: null });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(store().toast).toBeNull();
+      held = false;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect([disk.get(PATH), dirty(), store().compiling]).toEqual(["xone\n", false, true]);
+      // Closing the window ends the compile, which may hold the files, then saves.
+      type("y");
+      const closing = mayCloseWindow();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect([await closing, disk.get(PATH)]).toEqual([true, "yxone\n"]);
+      await compiled;
+    } finally {
+      held = false;
       vi.useRealTimers();
     }
   });

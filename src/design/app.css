@@ -85,6 +85,12 @@ button.tag:hover{box-shadow:0 0 0 1px currentColor}
 .pdf-words .markedContent{display:contents}
 .pdf-words ::selection{background:var(--pdf-sel);color:transparent}
 .pdf-words br::selection{background:transparent}
+.pdf-words ::highlight(pdf-found){background-color:var(--find)}
+.pdf-words ::highlight(pdf-found-here){background-color:var(--find-here)}
+.pdf-find{gap:4px}
+.pdf-find input{flex:1;min-width:0;height:30px;padding:0 10px;border:0;border-radius:7px;background:var(--card);box-shadow:inset 0 0 0 1px var(--edge-b);color:var(--tx);font:inherit}
+.pdf-find .pdf-count{flex:none;min-width:76px;text-align:right;font:500 12px/1 var(--mono)}
+.stage:focus-visible{outline-offset:-3px}
 .pdf-link{position:absolute;padding:0;border-radius:2px;background:transparent;cursor:pointer}
 .pdf-link:hover,.pdf-link:focus-visible{background:var(--hl)}
 .pdf-hl{position:absolute;border-radius:3px;background:var(--hl);box-shadow:0 0 0 2px var(--hl-edge);animation:fade 2.4s ease-out forwards;pointer-events:none}
@@ -130,6 +136,8 @@ dialog select option{background:var(--pop-bg);color:var(--tx)}
 .diags .acts{grid-column:2;display:flex;gap:6px;flex-wrap:wrap}
 .diags .acts:empty{display:none}
 .diags .acts .btn{padding:3px 10px;font-size:12px}
+.about-links{display:flex;flex-wrap:wrap;gap:10px}
+.diag-notes .btn{margin-top:10px}
 .diag-notes{margin-top:8px}
 .diag-notes summary{cursor:pointer;font-size:12.5px;color:var(--mu);padding:4px 0}
 .rawlog{margin:0;max-height:260px;overflow:auto;padding:12px;border-radius:10px;background:var(--scr-bg);color:var(--scr-tx);font:400 11.5px/1.5 var(--mono);white-space:pre-wrap}
@@ -149,6 +157,10 @@ dialog select option{background:var(--pop-bg);color:var(--tx)}
 .start-card{width:100%;max-width:620px;padding:34px;display:flex;flex-direction:column;gap:28px}
 .start-brand{display:flex;align-items:center;gap:16px}
 .brand.big{font-size:44px;margin:0 0 6px}
+.start-about{align-self:flex-start;font-size:12.5px;color:var(--mu);text-decoration:underline;text-underline-offset:3px}
+.start-about:hover{color:var(--tx)}
+.crash-title{margin:0;font-size:26px;font-weight:800;letter-spacing:-.03em;line-height:1.1}
+.crash-text{margin:0;max-width:62ch;color:var(--mu)}
 .start-acts{display:flex;flex-wrap:wrap;gap:10px}
 .start-acts .btn{min-height:42px;padding:0 18px}
 .recent{display:grid;grid-template-columns:auto 1fr;gap:1px 10px;align-items:center;width:100%;padding:9px 10px;border-radius:9px}

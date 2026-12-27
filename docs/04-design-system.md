@@ -144,6 +144,7 @@ Initial set; make them discoverable in menus and tooltips.
 | Next / previous open file | Ctrl+Tab / Ctrl+Shift+Tab |
 | Close the open file | Ctrl+W |
 | Make the PDF larger or smaller | Ctrl+mouse wheel over it |
+| Find in the PDF | Ctrl+F, with the keyboard in it |
 | Find / replace | Ctrl+F / Ctrl+H |
 | Comment on the selection | Ctrl+Alt+M |
 | In a table: next / previous cell | Tab / Shift+Tab |
@@ -164,7 +165,7 @@ Deliberate differences, so nobody "fixes" them back:
 - **The side panel** also holds project search and comments, each opened from the rail. A comment is a card: the quoted passage on an accent rule, then the remark and its replies, then Reply, Resolve and delete.
 - **In the source**, a commented passage is tinted with the accent and underlined; the picked one is tinted more strongly. A misspelled word has a wavy accent underline, and its corrections open as a small menu under the word.
 - **A selection** in the source is `--scr-sel`, a full blue, and the current line a tint light enough (`--scr-cur-over`) to show it. On the page it is `--paper-sel`; the paper is painted beneath it (`.cm-content::before`), never on the text, which would hide it. Words selected in the PDF are `--pdf-sel`.
-- **The PDF panel** has a strip under its header when it shows a file compiled on its own, or after a link in it was followed, each with its way back; its zoom figure opens a menu of sizes, and its warnings tag opens the logs.
+- **The PDF panel** has a strip under its header when it shows a file compiled on its own, or after a link in it was followed, each with its way back; its zoom figure opens a menu of sizes, and its warnings tag opens the logs. The search box is such a strip too: the field, how many places there are, and keys for the previous, the next and closing it. Places found are `--find`, a yellow, and the one gone to `--find-here`, an orange, the same in every theme since the PDF stays white.
 - **A message at the foot of the window** can carry one key, such as "Go to it", and then stays longer.
 - **The source toolbar** has a speech-bubble button for commenting on the selection.
 - **The table button** in the source toolbar opens a small grid; moving over it, or the arrow keys, chooses rows by columns, and a click or Enter inserts the table.

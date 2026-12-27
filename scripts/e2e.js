@@ -15,7 +15,8 @@
 // changes since a snapshot on the page, comment balloons, a section moved from the outline), comments,
 // references and citation styles, pictures dropped and pasted, text pasted
 // with its formatting, the equation editor (typing, its ribbon, several lines, a double-click), PDFs with comments and changes on them, Send to Word
-// (or, with no Pandoc, its refusal), and a bundle that carries its LaTeX packages.
+// (or, with no Pandoc, its refusal), a bundle that carries its LaTeX packages, searching the PDF, renaming in
+// several files, the language server started again after it stops, and the About window.
 // Zotero must not be running: one check asks for a citation from it and expects to be told it is not.
 // Native file dialogs cannot be driven from a page, so those steps call the backend directly.
 // Lines starting "SHOT" mark moments worth a screenshot; the script pauses briefly after each.
@@ -175,6 +176,62 @@
       }
     }
 
+    // --- renaming in every file, and the language server coming back when it stops
+    if (withServer) {
+      const { buffers: b } = await import("/src/features/editor/buffers.ts");
+      const { nameAt } = await import("/src/features/editor/lsp.ts");
+      const original = (await invoke("file_read", { path: "main.tex" })).text;
+      await writeOutside({ path: "part.tex", text: "Told in \\ref{sec:first} and \\ref{sec:first}.\n" });
+      b.goToLine(18);
+      b.insert("\\label{sec:first}\\input{part}\n");
+      await act.save({ compile: false });
+      const place = () => b.text("main.tex").indexOf("sec:first") + 3;
+      const view = () => b.showNow("main.tex");
+      const rename = async (to) => {
+        view().dispatch({ selection: { anchor: place() } });
+        // Asked again until the server has read the files.
+        await until("the server to know the label", async () => (await nameAt(view()))?.name === "sec:first", 30000);
+        view().contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true, cancelable: true }));
+        const field = await until("the question for the new name", () => $("dialog[open] input[type=text]"));
+        await ok(field.value === "sec:first", "F2 on a label asks for its new name, the whole of the old one filled in");
+        type(field, to);
+        await click("Rename");
+      };
+      await rename("sec:start");
+      await until("the other file to be renamed", async () => (await invoke("file_read", { path: "part.tex" })).text.includes("sec:start"));
+      const [main, part] = [(await invoke("file_read", { path: "main.tex" })).text, (await invoke("file_read", { path: "part.tex" })).text];
+      await ok(
+        main.includes("\\label{sec:start}") && part === "Told in \\ref{sec:start} and \\ref{sec:start}.\n" && !store().tabs.some((t) => t.dirty),
+        "and the label is renamed in every file that uses it, one not open among them, and saved",
+      );
+      await ok(
+        (await invoke("history_list")).versions.some((v) => v.label === "Before renaming sec:first to sec:start"),
+        "History has the project from before the renaming",
+      );
+
+      await invoke("e2e_stop_server");
+      await until("the footer to stop saying texlab", () => !text(".sfoot").includes("texlab"));
+      await until("texlab to be back", () => text(".sfoot").includes("texlab"), 30000);
+      view().dispatch({ selection: { anchor: b.text("main.tex").indexOf("sec:start") + 3 } });
+      await until("an answer from the new server", async () => (await nameAt(view()))?.name === "sec:start", 30000);
+      await ok(true, "the language server starts again by itself when it stops, and knows the open file");
+      await writeOutside({ path: "main.tex", text: original });
+      await until("the first text again", () => b.text("main.tex") === original);
+      await invoke("file_delete", { path: "part.tex" });
+      await act.refreshTree();
+    }
+
+    // --- the version, and where to go for help
+    {
+      await click("Help");
+      (await until("the About item", () => $$(".menu-item").find((i) => i.firstChild.textContent === "About Emquad"))).click();
+      await until("the version", () => /^Emquad \d+\.\d+\.\d+/.test(text("dialog[open] h2")));
+      await ok(button("User guide") && button("Newest version") && button("Report a problem"), "Help, About Emquad says which version this is and where to go for help");
+      await shot("02-about");
+      await click("Close");
+      await until("the window to close", () => !$("dialog[open]"));
+    }
+
     // --- compile
     await click("Recompile");
     await until("a rendered PDF page", () => $(".pdf-page canvas"), 180000);
@@ -184,6 +241,30 @@
     await shot("02-editor");
     let misses = audit();
     await ok(misses.length === 0, `every control in the editor is focusable and named${misses.length ? `: ${misses.join("; ")}` : ""}`);
+
+    // --- searching the PDF
+    {
+      await until("the words of the page", () => text(".pdf-words").includes("Start writing here."));
+      await click("Find in the PDF");
+      const field = await until("the search box", () => $(".pdf-find input"));
+      await ok(document.activeElement === field, "Find in the PDF opens a search box with the keyboard in it");
+      type(field, "START wri");
+      await until("what was found", () => text(".pdf-count") === "1 of 1");
+      const marked = () => [...(CSS.highlights.get("pdf-found-here") ?? [])].map(String).join("");
+      await until("the mark on the page", () => marked() === "Start wri");
+      await ok(true, "the words are found in any case, counted, and marked on the page");
+      type(field, "e");
+      await until("more than one", () => /^1 of \d+$/.test(text(".pdf-count")) && text(".pdf-count") !== "1 of 1");
+      await shot("02-pdf-search");
+      await click("Next place");
+      await until("the second", () => text(".pdf-count").startsWith("2 of "));
+      await ok(true, "Next place goes to the next one");
+      type(field, "no such words");
+      await until("the answer", () => text(".pdf-count") === "Not found");
+      await click("Close the search");
+      await until("the box to go", () => !$(".pdf-find"));
+      await ok(!CSS.highlights.get("pdf-found")?.size && !marked(), "words that are not there are said to be, and closing the search takes the marks away");
+    }
 
     // --- menus work from the keyboard
     const fileMenu = button("File");

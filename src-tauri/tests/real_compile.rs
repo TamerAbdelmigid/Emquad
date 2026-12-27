@@ -184,3 +184,34 @@ fn compiles_a_file_on_its_own_and_leaves_the_document_and_the_folder_as_they_wer
         .unwrap();
     assert!(drawn.file.is_none() && !drawn.outdated);
 }
+
+#[test]
+fn a_file_is_saved_while_a_compile_that_never_ends_reads_it() {
+    let sidecars = [std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("sidecars")];
+    let Ok(engine) = pick_engine("auto", &sidecars) else {
+        eprintln!("skipped: no LaTeX engine on this machine");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let project = Project::create(&tmp.path().join("paper"), "paper", "article").unwrap();
+    let endless =
+        "\\documentclass{article}\n\\begin{document}\nText.\n\\def\\a{\\a}\\a\n\\end{document}\n";
+    project.write_file("main.tex", endless).unwrap();
+    let running = Arc::new(Mutex::new(None));
+    let compile = {
+        let (project, running) = (project.clone(), running.clone());
+        std::thread::spawn(move || {
+            compile::run(&project, engine.as_ref(), &running, &|_: &[String]| ()).unwrap()
+        })
+    };
+    // Long enough to have read the file up to the command that never ends.
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    assert!(!compile.is_finished(), "the compile is still going");
+    let saved = project.write_if_unchanged("main.tex", "Saved.\n", endless);
+    let pid = running.lock().unwrap().take().unwrap();
+    compile::kill_tree(pid);
+    assert!(compile.join().unwrap().cancelled);
+    assert!(saved.unwrap());
+    let kept = project.read_file("main.tex").unwrap().text;
+    assert_eq!(kept.as_deref(), Some("Saved.\n"));
+}
